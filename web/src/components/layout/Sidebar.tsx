@@ -89,7 +89,7 @@ const menu: {
     module: 'recipes',
   },
   {
-    label: 'Weighing',
+    label: 'Execution',
     href: '/weighing',
     icon: BookOpen,
     module: 'weighing',

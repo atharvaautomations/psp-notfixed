@@ -95,24 +95,58 @@ export function MaterialHistoryDialog({
                       <th className="px-4 py-3 text-left">Supplier</th>
                       <th className="px-4 py-3 text-left">Batch</th>
                       <th className="px-4 py-3 text-right">Quantity</th>
+                      <th className="px-4 py-3 text-right">Min Qty</th>
                       <th className="px-4 py-3 text-left">Expiry</th>
+                      <th className="px-4 py-3 text-left">Status</th>
                     </tr>
                   </thead>
 
                   <tbody>
-                    {history.inwardHistory.map((item) => (
-                      <tr key={item.id} className="border-t">
-                        <td className="px-4 py-3">{formatDate(item.date)}</td>
-                        <td className="px-4 py-3">{item.supplierName}</td>
-                        <td className="px-4 py-3">
-                          {item.batchNumber ?? '-'}
-                        </td>
-                        <td className="px-4 py-3 text-right font-medium text-green-700">
-                          +{formatQty(item.quantity, item.unit)}
-                        </td>
-                        <td className="px-4 py-3">{formatDate(item.expDate)}</td>
-                      </tr>
-                    ))}
+                    {history.inwardHistory.map((item) => {
+                      const statusLabel =
+                        item.status === 'Expired'
+                          ? 'Expired'
+                          : item.isMinQuantityHit
+                          ? 'Min Qty hit'
+                          : 'Active';
+
+                      return (
+                        <tr
+                          key={item.id}
+                          className={`border-t ${
+                            item.isMinQuantityHit ? 'bg-red-50' : ''
+                          }`}
+                        >
+                          <td className="px-4 py-3">{formatDate(item.date)}</td>
+                          <td className="px-4 py-3">{item.supplierName}</td>
+                          <td className="px-4 py-3">
+                            {item.batchNumber ?? '-'}
+                          </td>
+                          <td className="px-4 py-3 text-right font-medium text-green-700">
+                            +{formatQty(item.quantity, item.unit)}
+                          </td>
+                          <td className="px-4 py-3 text-right text-gray-600">
+                            {item.minQuantity != null
+                              ? formatQty(item.minQuantity, item.unit)
+                              : '-'}
+                          </td>
+                          <td className="px-4 py-3">{formatDate(item.expDate)}</td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                                statusLabel === 'Expired'
+                                  ? 'bg-red-100 text-red-700'
+                                  : statusLabel === 'Min Qty hit'
+                                  ? 'bg-red-100 text-red-700'
+                                  : 'bg-green-100 text-green-700'
+                              }`}
+                            >
+                              {statusLabel}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

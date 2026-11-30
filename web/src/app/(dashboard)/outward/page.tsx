@@ -33,6 +33,8 @@ import {
   useApproveRequisition,
   useRejectRequisition,
 } from '@/hooks/useRequisition';
+import { ExportButton } from '@/components/ui/export-button';
+import type { ExportKpi, ExportReport } from '@/types/export-report';
 
 export default function OutwardPage() {
   const { data = [], isLoading } = useOutwardData();
@@ -341,13 +343,90 @@ export default function OutwardPage() {
 
   const totalPages = Math.max(1, Math.ceil(filteredData.length / pageSize));
 
+  const buildOutwardReport = (): ExportReport => {
+    const kpis: ExportKpi[] = [
+      { label: 'Total Outwards', value: stats.total ?? 0 },
+      { label: 'Pending Issues', value: stats.pending ?? 0 },
+      { label: 'Completed', value: stats.completed ?? 0 },
+    ];
+
+    return {
+      title: 'Outward Material Report',
+      subtitle: 'Track and manage material dispatches from production',
+      fileName: 'outward-report',
+      filters: [
+        `Search: ${filters.search.trim() || 'None'}`,
+        `Status: ${filters.status}`,
+        `Sort: ${filters.sort === 'asc' ? 'Oldest first' : 'Newest first'}`,
+      ],
+      kpis,
+      tables: [
+        {
+          title: 'Pending Requisitions for Approval',
+          columns: [
+            { header: 'Requisition No.', key: 'requisitionNumber', width: 1.3 },
+            { header: 'Material', key: 'materialName', width: 1.6 },
+            { header: 'Supplier', key: 'supplierName', width: 1.4 },
+            { header: 'Quantity', key: 'quantity', width: 1, align: 'right' },
+            { header: 'Requested By', key: 'requestedBy', width: 1.2 },
+            { header: 'Requested At', key: 'requestedAt', width: 1.1 },
+          ],
+          rows: requisitions.map((item) => ({
+            requisitionNumber: item.requisitionNumber,
+            materialName: item.materialName,
+            supplierName: item.supplierName ?? '-',
+            quantity: `${item.requiredQuantity} ${item.unit}`,
+            requestedBy: item.requestedBy || '-',
+            requestedAt: item.requestedAt
+              ? new Date(item.requestedAt).toLocaleString()
+              : '-',
+          })),
+        },
+        {
+          title: 'Outwards Entry List',
+          note: `${filteredData.length} record(s) for the current filters`,
+          columns: [
+            { header: 'ID', key: 'id', width: 0.5, align: 'center' },
+            { header: 'Outward No.', key: 'outwardNumber', width: 1.3 },
+            { header: 'Material', key: 'materialName', width: 1.8 },
+            { header: 'Quantity', key: 'quantity', width: 0.9, align: 'right' },
+            { header: 'Bags Scanned', key: 'bags', width: 1, align: 'center' },
+            { header: 'Created Date', key: 'createdAt', width: 1.1 },
+            { header: 'Status', key: 'status', width: 0.9 },
+          ],
+          rows: filteredData.map((item) => {
+            const scanned = item.qrScanStatus?.scannedBags || 0;
+            const total = item.qrScanStatus?.totalBags || 0;
+
+            return {
+              id: item.id,
+              outwardNumber: item.outwardNumber || '-',
+              materialName: item.materialName || '-',
+              quantity: item.quantity ?? 0,
+              bags: `${scanned}/${total}`,
+              createdAt: item.createdAt
+                ? new Date(item.createdAt).toLocaleDateString()
+                : '-',
+              status: item.status || '-',
+            };
+          }),
+        },
+      ],
+    };
+  };
+
   return (
     <PageContainer>
-      <Header
-        title="Outward Materials"
-        description="Track and manage material dispatches from production"
-        icon="📤"
-      />
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <Header
+          title="Outward Materials"
+          description="Track and manage material dispatches from production"
+          icon="📤"
+        />
+        <div className="flex items-center gap-2 sm:pt-2">
+          <ExportButton getReport={buildOutwardReport} disabled={isLoading} />
+        </div>
+      </div>
 
       {/* KPI cards */}
       <div className="mt-8">

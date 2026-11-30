@@ -44,6 +44,8 @@ import type {
 } from '@/types/requisition';
 import { toast } from '@/components/ui/use-toast';
 import { useAvailableForOutward } from '@/hooks/useMaterialStock';
+import { ExportButton } from '@/components/ui/export-button';
+import type { ExportKpi, ExportReport } from '@/types/export-report';
 
 export default function RequisitionPage() {
   const { data: requisitions = [], isLoading } = useRequisitionList();
@@ -136,6 +138,62 @@ export default function RequisitionPage() {
     });
     return counts;
   }, [requisitions]);
+
+  const buildRequisitionReport = (): ExportReport => {
+    const kpis: ExportKpi[] = [
+      { label: 'Total Requisitions', value: requisitions.length },
+      { label: 'Pending', value: statusCounts['Pending'] || 0 },
+      { label: 'Approved', value: statusCounts['Approved'] || 0 },
+      { label: 'Rejected', value: statusCounts['Rejected'] || 0 },
+      { label: 'Fulfilled', value: statusCounts['Fulfilled'] || 0 },
+    ];
+
+    return {
+      title: 'Material Requisition Report',
+      subtitle: 'Requisition requests linking inward materials to outward dispatch',
+      fileName: 'requisition-report',
+      filters: [
+        `Search: ${filters.search?.trim() || 'None'}`,
+        `Status: ${filters.status}`,
+        `Sort: ${filters.sort === 'asc' ? 'Oldest first' : 'Newest first'}`,
+      ],
+      kpis,
+      tables: [
+        {
+          title: 'Requisition Requests',
+          note: `${filteredData.length} record(s) for the current filters`,
+          columns: [
+            { header: 'Requisition No.', key: 'requisitionNumber', width: 1.3 },
+            { header: 'Material', key: 'materialName', width: 1.6 },
+            { header: 'Supplier', key: 'supplierName', width: 1.4 },
+            { header: 'Batch', key: 'batchNumber', width: 1 },
+            { header: 'Quantity', key: 'requiredQuantity', width: 0.9, align: 'right' },
+            { header: 'Unit', key: 'unit', width: 0.6, align: 'center' },
+            { header: 'Bags', key: 'numberOfBags', width: 0.6, align: 'center' },
+            { header: 'Status', key: 'status', width: 0.9 },
+            { header: 'Requested By', key: 'requestedBy', width: 1.2 },
+            { header: 'Requested At', key: 'requestedAt', width: 1.1 },
+            { header: 'Notes', key: 'notes', width: 1.6 },
+          ],
+          rows: filteredData.map((item) => ({
+            requisitionNumber: item.requisitionNumber,
+            materialName: item.materialName,
+            supplierName: item.supplierName ?? '-',
+            batchNumber: item.batchNumber ?? '-',
+            requiredQuantity: item.requiredQuantity,
+            unit: item.unit,
+            numberOfBags: item.numberOfBags ?? '-',
+            status: item.status,
+            requestedBy: item.requestedBy || '-',
+            requestedAt: item.requestedAt
+              ? new Date(item.requestedAt).toLocaleString()
+              : '-',
+            notes: item.notes ?? '-',
+          })),
+        },
+      ],
+    };
+  };
 
   const handleCreate = () => {
     if (!formData.materialName.trim()) {
@@ -263,13 +321,16 @@ export default function RequisitionPage() {
             Create requisitions to link inward stock to outward dispatch
           </p>
         </div>
-        <Button
-          onClick={() => setOpenCreate(true)}
-          className="bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-2"
-        >
-          <Plus size={16} />
-          Create Requisition
-        </Button>
+        <div className="flex items-center gap-2">
+          <ExportButton getReport={buildRequisitionReport} disabled={isLoading} />
+          <Button
+            onClick={() => setOpenCreate(true)}
+            className="bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-2"
+          >
+            <Plus size={16} />
+            Create Requisition
+          </Button>
+        </div>
       </div>
 
       {openCreate && (

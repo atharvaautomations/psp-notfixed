@@ -3,6 +3,7 @@ export type UserRole =
   | 'RUBBER_TECHNOLOGIST'
   | 'OPERATOR'
   | 'QUALITY_CONTROL'
+  | 'ADMIN'
   | 'SUPER_ADMIN';
 
 export interface AuthUser {

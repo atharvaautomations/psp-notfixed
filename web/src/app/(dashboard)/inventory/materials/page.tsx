@@ -135,10 +135,14 @@ export default function InventoryMaterialsPage() {
           </div>
         )}
         {!isLoading && visibleMaterials.length > 0 && (
-          visibleMaterials.map((material) => (
+          visibleMaterials.map((material) => {
+            const minHit = material.minQuantityHit && !material.expired;
+            return (
             <div
               key={`${material.materialName}-${material.unit}-${material.supplierName ?? 'no-supplier'}`}
-              className="border rounded-lg p-4 hover:shadow-md transition-shadow cursor-pointer group"
+              className={`border rounded-lg p-4 hover:shadow-md transition-shadow cursor-pointer group ${
+                minHit ? 'bg-red-50 border-red-300' : ''
+              }`}
               onClick={() =>
                 setSelectedMaterial({
                   materialName: material.materialName,
@@ -155,6 +159,8 @@ export default function InventoryMaterialsPage() {
                     className={`rounded-full px-2 py-0.5 text-xs font-medium ${
                       material.expired
                         ? 'bg-red-100 text-red-700'
+                        : minHit
+                        ? 'bg-red-100 text-red-700'
                         : material.status === 'IN_STOCK'
                         ? 'bg-green-100 text-green-700'
                         : 'bg-red-100 text-red-700'
@@ -162,6 +168,8 @@ export default function InventoryMaterialsPage() {
                   >
                     {material.expired
                       ? 'Expired'
+                      : minHit
+                      ? 'Min Qty hit'
                       : material.status === 'IN_STOCK'
                       ? 'In Stock'
                       : 'Out of Stock'}
@@ -235,7 +243,8 @@ export default function InventoryMaterialsPage() {
                 </Button>
               </div>
             </div>
-          ))
+            );
+          })
         )}
       </div>
 

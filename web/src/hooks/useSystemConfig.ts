@@ -104,13 +104,14 @@ export function useSystemServices() {
   });
 }
 
-export function useSystemSettings() {
+export function useSystemSettings(enabled = true) {
   return useQuery<SystemSetting[]>({
     queryKey: ['system-config', 'settings'],
     queryFn: async () => {
       const res = await api.get('/system-config/settings');
       return res.data;
     },
+    enabled,
   });
 }
 

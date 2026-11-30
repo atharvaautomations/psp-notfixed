@@ -102,6 +102,7 @@ export default function AddInwardPage() {
     unit: 'KG',
     bagWeight: undefined,
     storedAsWhole: false,
+    minQuantity: undefined,
     mfgDate: new Date().toISOString().split('T')[0],
     expDate: '',
   });
@@ -138,6 +139,17 @@ export default function AddInwardPage() {
     if (!formData.storedAsWhole) {
       if (!formData.bagWeight || formData.bagWeight <= 0)
         newErrors.bagWeight = 'Bag weight is required.';
+    }
+
+    if (
+      formData.minQuantity !== undefined &&
+      formData.minQuantity !== null &&
+      String(formData.minQuantity) !== ''
+    ) {
+      if (Number(formData.minQuantity) < 0)
+        newErrors.minQuantity = 'Min quantity cannot be negative.';
+      else if (Number(formData.minQuantity) > formData.quantity)
+        newErrors.minQuantity = 'Min quantity cannot exceed total quantity.';
     }
 
     if (!formData.mfgDate)
@@ -603,6 +615,32 @@ export default function AddInwardPage() {
                   readOnly
                   className="bg-gray-50"
                 />
+              </div>
+
+              {/* Min Quantity */}
+              <div>
+                <Label>Min Quantity</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  step={formData.unit === 'NOS' ? 1 : 'any'}
+                  value={formData.minQuantity ?? ''}
+                  placeholder="Alert when stock drops to this quantity"
+                  onChange={(e) =>
+                    handleChange(
+                      'minQuantity',
+                      e.target.value === '' ? undefined : Number(e.target.value)
+                    )
+                  }
+                  className={errors.minQuantity ? 'border-red-500' : ''}
+                />
+                {errors.minQuantity && (
+                  <p className="text-red-600 text-xs">{errors.minQuantity}</p>
+                )}
+                <p className="mt-1 text-xs text-gray-500">
+                  When the remaining stock of this entry reaches this value after
+                  outwards, inventory shows &quot;Min Qty hit&quot;.
+                </p>
               </div>
 
               {/* Save / Cancel */}

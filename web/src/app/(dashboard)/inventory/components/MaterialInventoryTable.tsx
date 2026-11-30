@@ -71,10 +71,14 @@ export function MaterialInventoryTable({
                 </tr>
               ) : (
                 materials.map((material) => {
+                  const minHit =
+                    material.minQuantityHit && !material.expired;
                   return (
                     <tr
                       key={`${material.materialName}-${material.unit}-${material.supplierName ?? 'no-supplier'}`}
-                      className="border-b last:border-b-0 hover:bg-gray-50 cursor-pointer"
+                      className={`border-b last:border-b-0 cursor-pointer ${
+                        minHit ? 'bg-red-50 hover:bg-red-100' : 'hover:bg-gray-50'
+                      }`}
                       onClick={() =>
                         setSelectedMaterial({
                           materialName: material.materialName,
@@ -82,7 +86,13 @@ export function MaterialInventoryTable({
                         })
                       }
                     >
-                      <td className="px-5 py-4 font-medium text-gray-900">
+                      <td
+                        className={`px-5 py-4 font-medium ${
+                          minHit
+                            ? 'bg-red-50 text-red-700'
+                            : 'text-gray-900'
+                        }`}
+                      >
                         {material.materialName}
                         {material.expiredQuantity > 0 && (
                           <span className="mt-1 block text-xs font-medium text-red-600">
@@ -123,6 +133,8 @@ export function MaterialInventoryTable({
                           className={`rounded-full px-2.5 py-1 text-xs font-medium ${
                             material.expired
                               ? 'bg-red-100 text-red-700'
+                              : minHit
+                              ? 'bg-red-100 text-red-700'
                               : material.status === 'IN_STOCK'
                               ? 'bg-green-100 text-green-700'
                               : 'bg-red-100 text-red-700'
@@ -130,6 +142,8 @@ export function MaterialInventoryTable({
                         >
                           {material.expired
                             ? 'Expired'
+                            : minHit
+                            ? 'Min Qty hit'
                             : material.status === 'IN_STOCK'
                             ? 'In Stock'
                             : 'Out of Stock'}

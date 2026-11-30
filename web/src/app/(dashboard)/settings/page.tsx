@@ -2,6 +2,7 @@
 
 import { Users, ChevronRight, Settings } from 'lucide-react';
 import { useState } from 'react';
+import Link from 'next/link';
 
 import { Header, PageContainer, Card, CardContent } from '@/components/global';
 import { Button } from '@/components/ui/button';
@@ -17,8 +18,10 @@ export default function SettingsPage() {
   const { user } = useAuth();
 
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const isAdmin = user?.role === 'ADMIN';
 
-  const { data: settings = [], isLoading: settingsLoading } = useSystemSettings();
+  const { data: settings = [], isLoading: settingsLoading } =
+    useSystemSettings(isSuperAdmin);
   const updateSetting = useUpdateSystemSetting();
 
   const retestLimitSetting = settings.find((s) => s.key === 'QC_RETEST_LIMIT');
@@ -71,9 +74,9 @@ export default function SettingsPage() {
         {/* Available to every user */}
         <SystemStatusCard />
 
-        {/* Super Admin only */}
-        {isSuperAdmin && (
-          <>
+        {/* User Management: Super Admin + Admin */}
+        {(isSuperAdmin || isAdmin) && (
+          <Link href="/settings/users" className="block">
             <Card className="cursor-pointer transition hover:border-blue-200 hover:shadow-md">
               <CardContent className="p-6">
                 <div className="flex items-center justify-between">
@@ -98,7 +101,11 @@ export default function SettingsPage() {
                 </div>
               </CardContent>
             </Card>
+          </Link>
+        )}
 
+        {/* Retest limit: Super Admin only */}
+        {isSuperAdmin && (
             <Card className="border border-gray-200 p-6 bg-white shadow-sm">
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center gap-3">
@@ -158,7 +165,6 @@ export default function SettingsPage() {
                 )}
               </div>
             </Card>
-          </>
         )}
       </div>
     </PageContainer>

@@ -25,6 +25,7 @@ import { NotificationModule } from '../notification/notification.module';
 import { ActivityLogModule } from '../activity-log/activity-log.module';
 import { RequisitionModule } from '../requisition/requisition.module';
 import { AlertModule } from '../alerts/alert.module';
+import { ExportModule } from '../export/export.module';
 
 @Module({
   imports: [
@@ -53,6 +54,7 @@ import { AlertModule } from '../alerts/alert.module';
     SystemStatusModule,
     SchedulingModule,
     NotificationModule,
+    ExportModule,
   ],
 })
 export class AppModule {}

@@ -35,6 +35,8 @@ import {
 import { formatNumber } from './components/format';
 import { MaterialInventoryTable } from './components/MaterialInventoryTable';
 import { UnitFilterSelect } from './components/UnitFilterSelect';
+import { ExportButton } from '@/components/ui/export-button';
+import type { ExportKpi, ExportReport } from '@/types/export-report';
 
 const DISPLAY_UNITS: DisplayUnit[] = ['KG', 'LITRE', 'NOS'];
 
@@ -268,6 +270,119 @@ export default function InventoryDashboard() {
     }));
   }, [trend, unitFilter]);
 
+  const buildInventoryReport = (): ExportReport => {
+    const kpis: ExportKpi[] = [];
+
+    if (byUnitValues) {
+      DISPLAY_UNITS.forEach((unit) =>
+        kpis.push({
+          label: `Total Inward (${UNIT_LABELS[unit]})`,
+          value: byUnitValues[unit]?.inward ?? 0,
+        })
+      );
+      DISPLAY_UNITS.forEach((unit) =>
+        kpis.push({
+          label: `Total Outward (${UNIT_LABELS[unit]})`,
+          value: byUnitValues[unit]?.outward ?? 0,
+        })
+      );
+      DISPLAY_UNITS.forEach((unit) =>
+        kpis.push({
+          label: `Current Stock (${UNIT_LABELS[unit]})`,
+          value: byUnitValues[unit]?.currentStock ?? 0,
+        })
+      );
+    }
+
+    kpis.push({ label: 'Total Materials', value: summary?.totalMaterials ?? 0 });
+    kpis.push({ label: 'Materials In Stock', value: summary?.materialsInStock ?? 0 });
+    kpis.push({ label: 'Materials Expired', value: summary?.materialsExpired ?? 0 });
+
+    const materialColumns = [
+      { header: 'Material', key: 'materialName', width: 1.9 },
+      { header: 'Supplier', key: 'supplierName', width: 1.6 },
+      { header: 'Unit', key: 'unit', width: 0.6, align: 'center' as const },
+      { header: 'Inward', key: 'totalInward', width: 0.9, align: 'right' as const },
+      { header: 'Outward', key: 'totalOutward', width: 0.9, align: 'right' as const },
+      { header: 'Current Stock', key: 'currentStock', width: 1, align: 'right' as const },
+      { header: 'Batches', key: 'batchCount', width: 0.7, align: 'right' as const },
+      { header: 'Last Inward', key: 'lastInward', width: 1 },
+      { header: 'Status', key: 'statusLabel', width: 1 },
+      { header: 'Min Qty Hit', key: 'minQtyHit', width: 0.8, align: 'center' as const },
+    ];
+
+    const materialRows = (items: InventoryMaterial[]) =>
+      items.map((material) => ({
+        materialName: material.materialName,
+        supplierName: material.supplierName ?? '-',
+        unit: UNIT_LABELS[material.unit],
+        totalInward: material.totalInward,
+        totalOutward: material.totalOutward,
+        currentStock: material.currentStock,
+        batchCount: material.batchCount,
+        lastInward: material.lastInward
+          ? new Date(material.lastInward).toLocaleDateString()
+          : '-',
+        statusLabel: material.status === 'IN_STOCK' ? 'In Stock' : 'Out of Stock',
+        minQtyHit: material.minQuantityHit ? 'Yes' : 'No',
+      }));
+
+    return {
+      title: 'Inventory Report',
+      subtitle: 'Monitor inward, outward, and current material stock',
+      fileName: 'inventory-report',
+      filters: [
+        `Unit: ${unitFilter === 'All Units' ? 'All Units' : UNIT_LABELS[unitFilter]}`,
+      ],
+      kpis,
+      tables: [
+        {
+          title: 'Inward vs Outward Trend',
+          columns: [
+            { header: 'Month', key: 'month', width: 1.2 },
+            { header: 'Inward', key: 'inward', width: 1, align: 'right' },
+            { header: 'Outward', key: 'outward', width: 1, align: 'right' },
+          ],
+          rows: trend.map((item) => ({
+            month: item.month,
+            inward: item.inward,
+            outward: item.outward,
+          })),
+        },
+        {
+          title: 'Top Materials by Current Stock',
+          columns: [
+            { header: 'Rank', key: 'rank', width: 0.6, align: 'center' },
+            { header: 'Material', key: 'materialName', width: 2.4 },
+            { header: 'Quantity', key: 'quantity', width: 1, align: 'right' },
+            { header: 'Unit', key: 'unit', width: 0.7, align: 'center' },
+          ],
+          rows: topMaterials
+            .filter((material) => material.quantity > 0)
+            .slice(0, 6)
+            .map((material, index) => ({
+              rank: index + 1,
+              materialName: material.materialName,
+              quantity: material.quantity,
+              unit: material.unit,
+            })),
+        },
+        {
+          title: 'Active Materials',
+          note: 'All active materials by available stock',
+          columns: materialColumns,
+          rows: materialRows(activeAllMaterials),
+        },
+        {
+          title: 'Expired Materials',
+          note: 'All fully expired materials',
+          columns: materialColumns,
+          rows: materialRows(expiredAllMaterials),
+        },
+      ],
+    };
+  };
+
   return (
     <PageContainer>
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
@@ -277,11 +392,13 @@ export default function InventoryDashboard() {
           icon="📦"
         />
 
-        <UnitFilterSelect
-          value={unitFilter}
-          onChange={setUnitFilter}
-          className="sm:pt-2"
-        />
+        <div className="flex items-center gap-2 sm:pt-2">
+          <UnitFilterSelect value={unitFilter} onChange={setUnitFilter} />
+          <ExportButton
+            getReport={buildInventoryReport}
+            disabled={!filterReady || summaryLoading || materialsLoading}
+          />
+        </div>
       </div>
 
       {/* KPI CARDS - unit-wise values */}

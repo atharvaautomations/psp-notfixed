@@ -29,6 +29,14 @@ export class RolesGuard implements CanActivate {
       return true;
     }
 
+    // ADMIN has access to every module except SUPER_ADMIN-only endpoints
+    // (the System Config controller), which are restricted to SUPER_ADMIN alone.
+    if (user.role === UserRole.ADMIN) {
+      const superAdminOnly =
+        requiredRoles.length === 1 && requiredRoles[0] === UserRole.SUPER_ADMIN;
+      return !superAdminOnly;
+    }
+
     return requiredRoles.includes(user.role);
   }
 }

@@ -7,6 +7,7 @@ import { useQueryClient } from '@tanstack/react-query';
 
 import { Section } from '@/components/global';
 import { Button } from '@/components/ui/button';
+import { useAuth } from '@/contexts/auth-context';
 import { ExecutionDialog } from './ExecutionDialog';
 import { ExecutionTable } from './ExecutionTable';
 import { ExecutionItem } from '../types/execution';
@@ -28,6 +29,8 @@ import { Label } from '@/components/ui/label';
 export function BulkWeighing() {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { user } = useAuth();
+  const isOperator = user?.role === 'OPERATOR';
   const { recipes, executions } = useExecution();
   const createExecution = useCreateExecution();
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -222,6 +225,7 @@ export function BulkWeighing() {
       title="Bulk Weighing"
       description="Create and manage bulk weighing executions"
     >
+      {!isOperator && (
       <div className="flex justify-end gap-2">
         <div className="flex items-center gap-2">
           <Label htmlFor="schedule-filter" className="text-sm text-gray-600 mr-1">
@@ -253,6 +257,7 @@ export function BulkWeighing() {
           Create Execution
         </Button>
       </div>
+      )}
 
       <div className="mt-6">
       <ExecutionTable

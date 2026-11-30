@@ -66,6 +66,7 @@ export type InventoryMaterial = {
   activeQuantity: number;
   batchCount: number;
   expiredBatchCount: number;
+  minQuantityHit: boolean;
 };
 
 export type InventoryTrendItem = {
@@ -101,6 +102,9 @@ export type MaterialHistory = {
     mfgDate: string;
     expDate: string;
     status: string;
+    minQuantity: number | null;
+    remainingQuantity: number;
+    isMinQuantityHit: boolean;
   }[];
 
   outwardHistory: {

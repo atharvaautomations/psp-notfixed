@@ -13,7 +13,10 @@ import { CreateUserDto } from './dto/create-user.dto';
 export class UsersService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async create(dto: CreateUserDto) {
+  async create(
+    dto: CreateUserDto,
+    actor?: { id: number; role: UserRole }
+  ) {
     const existingUser = await this.prisma.user.findUnique({
       where: {
         username: dto.username,
@@ -27,6 +30,16 @@ export class UsersService {
     if (dto.role === UserRole.SUPER_ADMIN) {
       throw new BadRequestException(
         'SUPER_ADMIN cannot be created from normal user creation'
+      );
+    }
+
+    // Only a SUPER_ADMIN may mint another ADMIN; an ADMIN manages regular users.
+    if (
+      dto.role === UserRole.ADMIN &&
+      actor?.role !== UserRole.SUPER_ADMIN
+    ) {
+      throw new BadRequestException(
+        'Only a SUPER_ADMIN can create an ADMIN user'
       );
     }
 
@@ -93,7 +106,11 @@ export class UsersService {
     return user;
   }
 
-  async setActive(id: number, isActive: boolean) {
+  async setActive(
+    id: number,
+    isActive: boolean,
+    actor?: { id: number; role: UserRole }
+  ) {
     const existingUser = await this.prisma.user.findUnique({
       where: {
         id,
@@ -106,6 +123,13 @@ export class UsersService {
 
     if (existingUser.role === UserRole.SUPER_ADMIN) {
       throw new BadRequestException('SUPER_ADMIN cannot be disabled');
+    }
+
+    // An ADMIN may manage regular users, but not other ADMIN accounts.
+    if (actor?.role === UserRole.ADMIN && existingUser.role === UserRole.ADMIN) {
+      throw new BadRequestException(
+        'An ADMIN cannot modify an ADMIN or SUPER_ADMIN account'
+      );
     }
 
     return this.prisma.user.update({

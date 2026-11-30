@@ -7,8 +7,8 @@ export default function WeighingPage() {
   return (
     <PageContainer>
       <Header
-        title="Weighing"
-        description="Manage and monitor weighing operations"
+        title="Execution"
+        description="Create, schedule and start production executions"
         icon="🔄"
       />
 

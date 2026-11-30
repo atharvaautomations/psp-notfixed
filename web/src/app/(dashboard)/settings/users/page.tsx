@@ -31,6 +31,7 @@ import {
   useSetUserActive,
   UserRole,
 } from '@/hooks/useUsers';
+import { useAuth } from '@/contexts/auth-context';
 
 function formatRole(role: string) {
   return role
@@ -40,6 +41,10 @@ function formatRole(role: string) {
 }
 
 export default function UsersPage() {
+  const { user: currentUser } = useAuth();
+  const isSuperAdmin = currentUser?.role === 'SUPER_ADMIN';
+  const isAdmin = currentUser?.role === 'ADMIN';
+
   const { data: users = [], isLoading } = useUsers();
 
   const { mutateAsync: createUser, isPending: creating } = useCreateUser();
@@ -182,20 +187,21 @@ export default function UsersPage() {
                       </td>
 
                       <td className="px-6 py-4 text-right">
-                        {user.role !== 'SUPER_ADMIN' && (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() =>
-                              setUserActive({
-                                id: user.id,
-                                isActive: !user.isActive,
-                              })
-                            }
-                          >
-                            {user.isActive ? 'Deactivate' : 'Activate'}
-                          </Button>
-                        )}
+                        {user.role !== 'SUPER_ADMIN' &&
+                          !(isAdmin && user.role === 'ADMIN') && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() =>
+                                setUserActive({
+                                  id: user.id,
+                                  isActive: !user.isActive,
+                                })
+                              }
+                            >
+                              {user.isActive ? 'Deactivate' : 'Activate'}
+                            </Button>
+                          )}
                       </td>
                     </tr>
                   ))
@@ -276,6 +282,10 @@ export default function UsersPage() {
                   <SelectItem value="QUALITY_CONTROL">
                     Quality Control
                   </SelectItem>
+
+                  {isSuperAdmin && (
+                    <SelectItem value="ADMIN">Admin</SelectItem>
+                  )}
                 </SelectContent>
               </Select>
             </div>

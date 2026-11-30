@@ -19,7 +19,6 @@ import { CreateExecutionDto } from './dto/create-execution.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
-import { CurrentUser } from '../auth/current-user.decorator';
 
 @Controller('executions')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -33,7 +32,7 @@ export class ExecutionController {
   }
 
   @Post(':id/start')
-  @Roles(UserRole.OPERATOR, UserRole.RUBBER_TECHNOLOGIST)
+  @Roles(UserRole.OPERATOR)
   start(
     @Param('id', ParseIntPipe) id: number,
     @Req() req: any,

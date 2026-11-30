@@ -8,7 +8,8 @@ export type UserRole =
   | 'STORES'
   | 'RUBBER_TECHNOLOGIST'
   | 'OPERATOR'
-  | 'QUALITY_CONTROL';
+  | 'QUALITY_CONTROL'
+  | 'ADMIN';
 
 export type UserRecord = {
   id: number;

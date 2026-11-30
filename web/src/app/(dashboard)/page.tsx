@@ -41,6 +41,8 @@ import {
 } from '@/hooks/useDashboard';
 
 import { useAlerts } from '@/hooks/useAlerts';
+import { ExportButton } from '@/components/ui/export-button';
+import type { ExportKpi, ExportReport } from '@/types/export-report';
 
 const DISPLAY_UNITS: DisplayUnit[] = ['KG', 'LITRE', 'NOS'];
 
@@ -112,6 +114,117 @@ export default function Index() {
       .slice(0, 10);
   }, [recentAlerts]);
 
+  const buildDashboardReport = (): ExportReport => {
+    const kpis: ExportKpi[] = [];
+
+    if (byUnitValues) {
+      DISPLAY_UNITS.forEach((unit) =>
+        kpis.push({
+          label: `Total Inward (${UNIT_LABELS[unit]})`,
+          value: byUnitValues[unit]?.inward ?? 0,
+        })
+      );
+      DISPLAY_UNITS.forEach((unit) =>
+        kpis.push({
+          label: `Total Outward (${UNIT_LABELS[unit]})`,
+          value: byUnitValues[unit]?.outward ?? 0,
+        })
+      );
+      DISPLAY_UNITS.forEach((unit) =>
+        kpis.push({
+          label: `Current Stock (${UNIT_LABELS[unit]})`,
+          value: byUnitValues[unit]?.currentStock ?? 0,
+        })
+      );
+    }
+
+    kpis.push({ label: 'Total Materials', value: summary?.totalMaterials ?? 0 });
+    kpis.push({ label: 'Materials In Stock', value: summary?.materialsInStock ?? 0 });
+    kpis.push({ label: 'Materials Expired', value: summary?.materialsExpired ?? 0 });
+
+    return {
+      title: 'Dashboard Report',
+      subtitle: 'Rubber MES Production System',
+      fileName: 'dashboard-report',
+      filters: [
+        `Unit: ${unitFilter === 'All Units' ? 'All Units' : UNIT_LABELS[unitFilter]}`,
+      ],
+      kpis,
+      tables: [
+        {
+          title: 'Recent Activity',
+          note: 'Latest material movements',
+          columns: [
+            { header: 'Date', key: 'date', width: 1.1 },
+            { header: 'Type', key: 'type', width: 0.8 },
+            { header: 'Material', key: 'materialName', width: 1.6 },
+            { header: 'Party', key: 'partyName', width: 1.4 },
+            { header: 'Quantity', key: 'quantity', width: 0.9, align: 'right' },
+            { header: 'Unit', key: 'unit', width: 0.6, align: 'center' },
+            { header: 'Status', key: 'status', width: 0.9 },
+          ],
+          rows: recentActivity.map((item) => ({
+            date: new Date(item.date).toLocaleString(),
+            type: item.type === 'inward' ? 'Inward' : 'Outward',
+            materialName: item.materialName,
+            partyName: item.partyName,
+            quantity: item.quantity,
+            unit: item.unit,
+            status: item.status,
+          })),
+        },
+        {
+          title: 'Top Materials by Stock',
+          columns: [
+            { header: 'Rank', key: 'rank', width: 0.6, align: 'center' },
+            { header: 'Material', key: 'materialName', width: 2.4 },
+            { header: 'Quantity', key: 'quantity', width: 1, align: 'right' },
+            { header: 'Unit', key: 'unit', width: 0.7, align: 'center' },
+          ],
+          rows: topMaterials.map((mat, index) => ({
+            rank: index + 1,
+            materialName: mat.materialName,
+            quantity: mat.quantity,
+            unit: mat.unit,
+          })),
+        },
+        {
+          title: 'Inward vs Outward Trend',
+          columns: [
+            { header: 'Month', key: 'month', width: 1.2 },
+            { header: 'Inward', key: 'inward', width: 1, align: 'right' },
+            { header: 'Outward', key: 'outward', width: 1, align: 'right' },
+          ],
+          rows: trend.map((item) => ({
+            month: item.month,
+            inward: item.inward,
+            outward: item.outward,
+          })),
+        },
+        {
+          title: 'Recent Alerts',
+          note: 'Latest 10 system-generated alerts',
+          columns: [
+            { header: 'Date', key: 'date', width: 1.1 },
+            { header: 'Alert', key: 'title', width: 2 },
+            { header: 'Material', key: 'materialName', width: 1.4 },
+            { header: 'Unit', key: 'unit', width: 0.6, align: 'center' },
+            { header: 'Type', key: 'type', width: 1 },
+            { header: 'Status', key: 'status', width: 0.8 },
+          ],
+          rows: latestAlerts.map((alert) => ({
+            date: new Date(alert.createdAt).toLocaleString(),
+            title: alert.title,
+            materialName: alert.materialName,
+            unit: alert.unit,
+            type: alert.type,
+            status: alert.status,
+          })),
+        },
+      ],
+    };
+  };
+
   function UnitKpiValue({
     values,
     activeUnit,
@@ -164,11 +277,13 @@ export default function Index() {
           icon="📊"
         />
 
-        <UnitFilterSelect
-          value={unitFilter}
-          onChange={setUnitFilter}
-          className="sm:pt-2"
-        />
+        <div className="flex items-center gap-2 sm:pt-2">
+          <UnitFilterSelect value={unitFilter} onChange={setUnitFilter} />
+          <ExportButton
+            getReport={buildDashboardReport}
+            disabled={loading}
+          />
+        </div>
       </div>
 
       {loading ? (

@@ -49,6 +49,8 @@ import {
   UNIT_LABELS,
   parseUnitFilter,
 } from '@/hooks/useInventory';
+import { ExportButton } from '@/components/ui/export-button';
+import type { ExportKpi, ExportReport } from '@/types/export-report';
 
 const DISPLAY_UNITS: DisplayUnit[] = ['KG', 'LITRE', 'NOS'];
 
@@ -289,6 +291,121 @@ export default function InwardPage() {
       };
     }, [unitFilteredData]);
 
+  const buildInwardReport = (): ExportReport => {
+    const kpis: ExportKpi[] = [];
+    DISPLAY_UNITS.forEach((unit) => {
+      kpis.push({
+        label: `Total Materials (${UNIT_LABELS[unit]})`,
+        value: stats.perUnit[unit].total,
+      });
+    });
+    DISPLAY_UNITS.forEach((unit) => {
+      kpis.push({
+        label: `Active Items (${UNIT_LABELS[unit]})`,
+        value: stats.perUnit[unit].active,
+      });
+    });
+    DISPLAY_UNITS.forEach((unit) => {
+      kpis.push({
+        label: `Expired (${UNIT_LABELS[unit]})`,
+        value: stats.perUnit[unit].expired,
+      });
+    });
+    DISPLAY_UNITS.forEach((unit) => {
+      kpis.push({
+        label: `Total Quantity (${UNIT_LABELS[unit]})`,
+        value:
+          Math.round(stats.perUnit[unit].quantity * 100) / 100,
+      });
+    });
+
+    return {
+      title: 'Inward Material Report',
+      subtitle:
+        'Track incoming materials, monitor inventory, and manage suppliers',
+      fileName: 'inward-report',
+      filters: [
+        `Unit: ${unitFilter === 'All Units' ? 'All Units' : UNIT_LABELS[unitFilter]}`,
+        `Search: ${filters.search.trim() || 'None'}`,
+        `Status: ${filters.status}`,
+        `Sort: ${filters.sort === 'asc' ? 'Oldest first' : 'Newest first'}`,
+      ],
+      kpis,
+      tables: [
+        {
+          title: 'Top Suppliers by Quantity',
+          columns: [
+            { header: 'Supplier', key: 'name', width: 2 },
+            { header: 'Quantity', key: 'quantity', width: 1, align: 'right' },
+          ],
+          rows: supplierChartData.map((row) => ({
+            name: row.name,
+            quantity: row.quantity,
+          })),
+        },
+        {
+          title: 'Total Material Quantity',
+          note: 'Inventory distribution by material type',
+          columns: [
+            { header: 'Material', key: 'name', width: 2 },
+            { header: 'Quantity', key: 'value', width: 1, align: 'right' },
+          ],
+          rows: materialChartData.map((row) => ({
+            name: row.name,
+            value: row.value,
+          })),
+        },
+        {
+          title: 'Materials Entry List',
+          note: `${filteredData.length} record(s) for the current filters`,
+          columns: [
+            { header: 'ID', key: 'id', width: 0.5, align: 'center' },
+            { header: 'Material', key: 'materialName', width: 1.7 },
+            { header: 'Supplier', key: 'supplierName', width: 1.5 },
+            { header: 'GRN No.', key: 'grnNumber', width: 1.1 },
+            { header: 'Quantity', key: 'quantity', width: 0.9, align: 'right' },
+            { header: 'Unit', key: 'unit', width: 0.6, align: 'center' },
+            { header: 'Bags', key: 'bags', width: 0.6, align: 'center' },
+            { header: 'Mfg Date', key: 'mfgDate', width: 1 },
+            { header: 'Exp Date', key: 'expDate', width: 1 },
+            { header: 'Min Qty', key: 'minQuantity', width: 0.8, align: 'right' },
+            { header: 'Status', key: 'statusLabel', width: 0.9 },
+          ],
+          rows: filteredData.map((item) => {
+            const bags = !item.quantity || !item.bagWeight
+              ? item.storedAsWhole
+                ? 1
+                : 0
+              : item.storedAsWhole
+                ? 1
+                : Math.ceil(item.quantity / item.bagWeight);
+
+            return {
+              id: item.id,
+              materialName: item.materialName,
+              supplierName: item.supplierName,
+              grnNumber: item.grnNumber || '-',
+              quantity: item.quantity ?? 0,
+              unit: item.unit,
+              bags,
+              mfgDate: item.mfgDate
+                ? new Date(item.mfgDate).toLocaleDateString()
+                : '-',
+              expDate: item.expDate
+                ? new Date(item.expDate).toLocaleDateString()
+                : '-',
+              minQuantity:
+                item.minQuantity === null || item.minQuantity === undefined
+                  ? '-'
+                  : item.minQuantity,
+              statusLabel: item.isExpired ? 'Expired' : 'Active',
+            };
+          }),
+        },
+      ],
+    };
+  };
+
   if (isLoading) {
     return (
       <PageContainer>
@@ -338,11 +455,10 @@ export default function InwardPage() {
           icon="📦"
         />
 
-        <UnitFilterSelect
-          value={unitFilter}
-          onChange={setUnitFilter}
-          className="sm:pt-2"
-        />
+        <div className="flex items-center gap-2 sm:pt-2">
+          <UnitFilterSelect value={unitFilter} onChange={setUnitFilter} />
+          <ExportButton getReport={buildInwardReport} disabled={isLoading} />
+        </div>
       </div>
 
       {/* KPI Cards - per-unit values */}

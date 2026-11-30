@@ -322,6 +322,10 @@ export class InwardService {
           bagWeight: bagWeight,
           bagWeightBase: baseBagWeight,
           storedAsWhole: storedAsWhole,
+          minQuantity:
+            dto.minQuantity !== undefined && dto.minQuantity !== null
+              ? dto.minQuantity
+              : null,
           mfgDate: mfgDate,
           expDate: expDate,
           status: this.computeStatus(expDate),
@@ -505,6 +509,12 @@ export class InwardService {
             ? convertToBaseUnit(dto.bagWeight, normalizeUnit(dto.unit ?? existing.unit))
             : existing.bagWeightBase,
           storedAsWhole: newStoredAsWhole,
+          minQuantity:
+            dto.minQuantity !== undefined
+              ? dto.minQuantity === null
+                ? null
+                : dto.minQuantity
+              : existing.minQuantity,
           mfgDate: mfg,
           expDate: exp,
           status,

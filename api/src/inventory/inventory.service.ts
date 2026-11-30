@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { QrState } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizeUnit } from '../utils/unit-conversion';
 
@@ -108,6 +109,41 @@ function resolveStockQuantity(stock: StockLike): {
     quantity: toDisplayQuantity(rawQuantity, baseUnit),
     unit: toDisplayUnit(baseUnit),
   };
+}
+
+/**
+ * Remaining stock for a single inward entry derived from its still-available
+ * QR bags. A bag that is reserved/issued/consumed has left the shelf, so only
+ * CREATED bags count. Whole-lot entries keep their full quantity while their
+ * single QR is still available, otherwise the lot is fully consumed.
+ */
+function remainingFromBags(
+  inward: { quantity: number; bagWeight: number | null; storedAsWhole: boolean },
+  availableBags: number
+): number {
+  const total = Number(inward.quantity) || 0;
+  if (inward.storedAsWhole) return availableBags > 0 ? total : 0;
+
+  const perBag = Number(inward.bagWeight) || 0;
+  if (perBag <= 0) return availableBags > 0 ? total : 0;
+
+  return Math.min(total, availableBags * perBag);
+}
+
+/**
+ * "Min Qty hit" means an entry has a configured minimum and the remaining
+ * stock has already dropped to (or below) it through completed outwards.
+ * Untouched entries (remaining still equals the full quantity) never qualify,
+ * so the flag only lights up after stock has actually been issued.
+ */
+function isMinQuantityHit(
+  inward: { quantity: number; minQuantity: number | null },
+  remaining: number
+): boolean {
+  if (inward.minQuantity === null || inward.minQuantity === undefined) {
+    return false;
+  }
+  return remaining < inward.quantity && remaining <= inward.minQuantity;
 }
 
 @Injectable()
@@ -262,10 +298,14 @@ export class InventoryService {
     const [inwards, outwards, stocks] = await Promise.all([
       this.prisma.inwardEntry.findMany({
         select: {
+          id: true,
           materialName: true,
           supplierName: true,
           quantity: true,
           unit: true,
+          bagWeight: true,
+          storedAsWhole: true,
+          minQuantity: true,
           expDate: true,
           createdAt: true,
         },
@@ -324,9 +364,25 @@ export class InventoryService {
       expiredInward: number;
       batchCount: number;
       expiredBatchCount: number;
+      minQuantityHit: boolean;
     };
 
     const materialMap = new Map<string, MaterialRow>();
+
+    // Available bag counts per inward entry drive the per-entry "Min Qty hit"
+    // detection without touching stock/weighing logic.
+    const inwardIds = inwards.map((inward) => inward.id);
+    const availableBagsByInward = new Map<number, number>();
+    if (inwardIds.length > 0) {
+      const groupedBags = await this.prisma.inwardQrCode.groupBy({
+        by: ['inwardId'],
+        where: { state: QrState.CREATED, inwardId: { in: inwardIds } },
+        _count: { _all: true },
+      });
+      for (const group of groupedBags) {
+        availableBagsByInward.set(group.inwardId, group._count._all);
+      }
+    }
 
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -361,6 +417,7 @@ export class InventoryService {
           expiredInward: 0,
           batchCount: 0,
           expiredBatchCount: 0,
+          minQuantityHit: false,
         };
         materialMap.set(key, material);
       }
@@ -371,6 +428,14 @@ export class InventoryService {
         6
       );
       material.batchCount += 1;
+
+      const remaining = remainingFromBags(
+        inward,
+        availableBagsByInward.get(inward.id) ?? 0
+      );
+      if (isMinQuantityHit(inward, remaining)) {
+        material.minQuantityHit = true;
+      }
 
       // Classify each inward batch by its own expiry date so a material
       // with a mix of expired and valid batches keeps both quantities.
@@ -438,6 +503,7 @@ export class InventoryService {
           expiredInward: 0,
           batchCount: 0,
           expiredBatchCount: 0,
+          minQuantityHit: false,
         });
       }
     }
@@ -487,6 +553,7 @@ export class InventoryService {
       activeQuantity: round(material.activeInward),
       batchCount: material.batchCount,
       expiredBatchCount: material.expiredBatchCount,
+      minQuantityHit: material.minQuantityHit,
     }));
 
     rows.sort((a, b) => {
@@ -535,6 +602,21 @@ export class InventoryService {
 
     if (inwards.length === 0) {
       throw new NotFoundException('Material not found');
+    }
+
+    const availableBagsByInward = new Map<number, number>();
+    {
+      const groupedBags = await this.prisma.inwardQrCode.groupBy({
+        by: ['inwardId'],
+        where: {
+          state: QrState.CREATED,
+          inwardId: { in: inwards.map((inward) => inward.id) },
+        },
+        _count: { _all: true },
+      });
+      for (const group of groupedBags) {
+        availableBagsByInward.set(group.inwardId, group._count._all);
+      }
     }
 
     const outwards = await this.prisma.outwardEntry.findMany({
@@ -607,25 +689,39 @@ export class InventoryService {
 
       status: currentStock > 0 ? 'IN_STOCK' : 'OUT_OF_STOCK',
 
-      inwardHistory: inwards.map((item) => ({
-        id: item.id,
+      inwardHistory: inwards.map((item) => {
+        const remaining = remainingFromBags(
+          item,
+          availableBagsByInward.get(item.id) ?? 0
+        );
+        const minQtyHit = isMinQuantityHit(item, remaining);
 
-        date: item.createdAt,
+        return {
+          id: item.id,
 
-        supplierName: item.supplierName,
+          date: item.createdAt,
 
-        batchNumber: item.batchNumber,
+          supplierName: item.supplierName,
 
-        quantity: item.quantity,
+          batchNumber: item.batchNumber,
 
-        unit: item.unit,
+          quantity: item.quantity,
 
-        mfgDate: item.mfgDate,
+          unit: item.unit,
 
-        expDate: item.expDate,
+          mfgDate: item.mfgDate,
 
-        status: item.status,
-      })),
+          expDate: item.expDate,
+
+          status: item.status,
+
+          minQuantity: item.minQuantity,
+
+          remainingQuantity: round(remaining),
+
+          isMinQuantityHit: minQtyHit,
+        };
+      }),
 
       outwardHistory: filteredOutwards.map((item) => ({
         id: item.id,

@@ -247,11 +247,33 @@ export class WeighingService {
   }
 
   async findAllExecutions(user?: { id: number; role?: string }) {
-    // Operators only see executions assigned to them via the Scheduling module.
-    const where =
-      user?.role === UserRole.OPERATOR
-        ? { schedules: { some: { operatorId: Number(user.id) } } }
-        : undefined;
+    // Operators only see their own work: only executions scheduled to them for
+    // today, plus any execution they have already started (RUNNING) so an
+    // in-progress run never disappears. Previous/upcoming schedules stay hidden.
+    let where: any;
+    if (user?.role === UserRole.OPERATOR) {
+      const startOfToday = new Date();
+      startOfToday.setHours(0, 0, 0, 0);
+      const startOfTomorrow = new Date(startOfToday);
+      startOfTomorrow.setDate(startOfTomorrow.getDate() + 1);
+
+      where = {
+        OR: [
+          {
+            schedules: {
+              some: {
+                operatorId: Number(user.id),
+                scheduleDate: { gte: startOfToday, lt: startOfTomorrow },
+              },
+            },
+          },
+          {
+            status: ExecutionStatus.RUNNING,
+            schedules: { some: { operatorId: Number(user.id) } },
+          },
+        ],
+      };
+    }
 
     const executions = await this.prisma.execution.findMany({
       where,

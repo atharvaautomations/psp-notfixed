@@ -24,6 +24,7 @@ export interface Inward {
   bagWeight?: number | null;
   bagWeightBase?: number | null;
   storedAsWhole: boolean;
+  minQuantity?: number | null;
   mfgDate: string;
   expDate: string;
   status: 'Active' | 'Expired';
@@ -54,6 +55,7 @@ export interface CreateInwardPayload {
   expDate: string;
   bagWeight?: number;
   storedAsWhole?: boolean;
+  minQuantity?: number;
   status?: string;
 }
 

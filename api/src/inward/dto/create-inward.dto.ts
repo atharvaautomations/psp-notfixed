@@ -95,6 +95,12 @@ export class CreateInwardDto {
   @IsBoolean()
   storedAsWhole?: boolean;
 
+  @IsOptional()
+  @Transform(emptyStringToUndefined)
+  @Type(() => Number)
+  @IsNumber()
+  minQuantity?: number;
+
   @IsDateString()
   mfgDate!: string;
 
@@ -126,6 +132,7 @@ export interface InwardResponse {
   bagWeight?: number | null;
   bagWeightBase?: number | null;
   storedAsWhole: boolean;
+  minQuantity?: number | null;
   mfgDate: string;
   expDate: string;
   status: string;

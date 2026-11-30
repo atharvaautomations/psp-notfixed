@@ -79,6 +79,32 @@ export const ROLE_ACCESS: Record<UserRole, ModuleKey[]> = {
     'notifications',
   ],
 
+  // Admin: full access to every module except the System Config page.
+  ADMIN: [
+    'dashboard',
+    'inventory',
+    'inward',
+    'outward',
+    'requisition',
+    'outwardHistory',
+    'history',
+    'ingredients',
+    'bins',
+    'alerts',
+    'notifications',
+    'recipes',
+    'weighing',
+    'processTracking',
+    'qc',
+    'batchDisposition',
+    'reports',
+    'qrPreview',
+    'settings',
+    'userManagement',
+    'operatorSchedules',
+    'schedules',
+  ],
+
   SUPER_ADMIN: [
     'dashboard',
     'inventory',

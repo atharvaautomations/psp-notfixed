@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Card } from '@/components/global';
 import { Button } from '@/components/ui/button';
+import { useAuth } from '@/contexts/auth-context';
 import { ExecutionItem, ExecutionStatus } from '../types/execution';
 import { QrCode, Pencil, Trash2, Play, Loader2 } from 'lucide-react';
 import api from '@/lib/api';
@@ -54,7 +55,16 @@ export function ExecutionTable({
   onViewDetail,
 }: ExecutionTableProps) {
   const queryClient = useQueryClient();
+  const { user } = useAuth();
   const [startingId, setStartingId] = useState<string | null>(null);
+
+  // Access model:
+  //  - Rubber Tech: can create/edit/schedule/update but must NOT start.
+  //  - Operator: may only start; creation/edit/delete stay hidden.
+  //  - Admin / Super Admin: everything.
+  const isOperator = user?.role === 'OPERATOR';
+  const canStart = user?.role !== 'RUBBER_TECHNOLOGIST';
+  const canManage = !isOperator;
 
   const startMutation = useMutation({
     mutationFn: async (id: string) => {
@@ -160,46 +170,52 @@ export function ExecutionTable({
                     <div className="flex flex-wrap items-center gap-2">
                       {isCreated && !isExpired && (
                         <>
-                          <Button
-                            size="sm"
-                            className="gap-1 bg-green-600 text-white hover:bg-green-700"
-                            disabled={isStarting}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleStart(execution);
-                            }}
-                          >
-                            {isStarting ? (
-                              <Loader2 className="h-4 w-4 animate-spin" />
-                            ) : (
-                              <Play className="h-4 w-4" />
-                            )}
-                            {isStarting ? 'Starting...' : 'START'}
-                          </Button>
+                          {canStart && (
+                            <Button
+                              size="sm"
+                              className="gap-1 bg-green-600 text-white hover:bg-green-700"
+                              disabled={isStarting}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleStart(execution);
+                              }}
+                            >
+                              {isStarting ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <Play className="h-4 w-4" />
+                              )}
+                              {isStarting ? 'Starting...' : 'START'}
+                            </Button>
+                          )}
 
-                          <Button
-                            variant="outline"
-                            size="icon"
-                            className="border-amber-200 text-amber-600 hover:bg-amber-50"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onEdit(execution);
-                            }}
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </Button>
+                          {canManage && (
+                            <>
+                              <Button
+                                variant="outline"
+                                size="icon"
+                                className="border-amber-200 text-amber-600 hover:bg-amber-50"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onEdit(execution);
+                                }}
+                              >
+                                <Pencil className="h-4 w-4" />
+                              </Button>
 
-                          <Button
-                            variant="outline"
-                            size="icon"
-                            className="border-red-200 text-red-600 hover:bg-red-50"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onDelete(execution);
-                            }}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
+                              <Button
+                                variant="outline"
+                                size="icon"
+                                className="border-red-200 text-red-600 hover:bg-red-50"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onDelete(execution);
+                                }}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </>
+                          )}
                         </>
                       )}
 
