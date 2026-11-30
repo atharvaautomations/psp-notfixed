@@ -293,25 +293,27 @@ export default function InwardPage() {
 
   const buildInwardReport = (): ExportReport => {
     const kpis: ExportKpi[] = [];
-    DISPLAY_UNITS.forEach((unit) => {
+    const unitsToExport: DisplayUnit[] =
+      unitFilter === 'All Units' ? DISPLAY_UNITS : [unitFilter];
+    unitsToExport.forEach((unit) => {
       kpis.push({
         label: `Total Materials (${UNIT_LABELS[unit]})`,
         value: stats.perUnit[unit].total,
       });
     });
-    DISPLAY_UNITS.forEach((unit) => {
+    unitsToExport.forEach((unit) => {
       kpis.push({
         label: `Active Items (${UNIT_LABELS[unit]})`,
         value: stats.perUnit[unit].active,
       });
     });
-    DISPLAY_UNITS.forEach((unit) => {
+    unitsToExport.forEach((unit) => {
       kpis.push({
         label: `Expired (${UNIT_LABELS[unit]})`,
         value: stats.perUnit[unit].expired,
       });
     });
-    DISPLAY_UNITS.forEach((unit) => {
+    unitsToExport.forEach((unit) => {
       kpis.push({
         label: `Total Quantity (${UNIT_LABELS[unit]})`,
         value:

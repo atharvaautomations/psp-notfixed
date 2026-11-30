@@ -272,21 +272,23 @@ export default function InventoryDashboard() {
 
   const buildInventoryReport = (): ExportReport => {
     const kpis: ExportKpi[] = [];
+    const unitsToExport: DisplayUnit[] =
+      unitFilter === 'All Units' ? DISPLAY_UNITS : [unitFilter];
 
     if (byUnitValues) {
-      DISPLAY_UNITS.forEach((unit) =>
+      unitsToExport.forEach((unit) =>
         kpis.push({
           label: `Total Inward (${UNIT_LABELS[unit]})`,
           value: byUnitValues[unit]?.inward ?? 0,
         })
       );
-      DISPLAY_UNITS.forEach((unit) =>
+      unitsToExport.forEach((unit) =>
         kpis.push({
           label: `Total Outward (${UNIT_LABELS[unit]})`,
           value: byUnitValues[unit]?.outward ?? 0,
         })
       );
-      DISPLAY_UNITS.forEach((unit) =>
+      unitsToExport.forEach((unit) =>
         kpis.push({
           label: `Current Stock (${UNIT_LABELS[unit]})`,
           value: byUnitValues[unit]?.currentStock ?? 0,

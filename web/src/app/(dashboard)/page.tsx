@@ -116,21 +116,23 @@ export default function Index() {
 
   const buildDashboardReport = (): ExportReport => {
     const kpis: ExportKpi[] = [];
+    const unitsToExport: DisplayUnit[] =
+      unitFilter === 'All Units' ? DISPLAY_UNITS : [unitFilter];
 
     if (byUnitValues) {
-      DISPLAY_UNITS.forEach((unit) =>
+      unitsToExport.forEach((unit) =>
         kpis.push({
           label: `Total Inward (${UNIT_LABELS[unit]})`,
           value: byUnitValues[unit]?.inward ?? 0,
         })
       );
-      DISPLAY_UNITS.forEach((unit) =>
+      unitsToExport.forEach((unit) =>
         kpis.push({
           label: `Total Outward (${UNIT_LABELS[unit]})`,
           value: byUnitValues[unit]?.outward ?? 0,
         })
       );
-      DISPLAY_UNITS.forEach((unit) =>
+      unitsToExport.forEach((unit) =>
         kpis.push({
           label: `Current Stock (${UNIT_LABELS[unit]})`,
           value: byUnitValues[unit]?.currentStock ?? 0,
@@ -141,6 +143,16 @@ export default function Index() {
     kpis.push({ label: 'Total Materials', value: summary?.totalMaterials ?? 0 });
     kpis.push({ label: 'Materials In Stock', value: summary?.materialsInStock ?? 0 });
     kpis.push({ label: 'Materials Expired', value: summary?.materialsExpired ?? 0 });
+
+    const unitMatches = (value?: string | null) =>
+      unitFilter === 'All Units' || parseUnitFilter(value) === unitFilter;
+
+    const reportActivity = recentActivity.filter((item) =>
+      unitMatches(item.unit)
+    );
+    const reportAlerts = latestAlerts.filter((alert) =>
+      unitMatches(alert.unit)
+    );
 
     return {
       title: 'Dashboard Report',
@@ -163,7 +175,7 @@ export default function Index() {
             { header: 'Unit', key: 'unit', width: 0.6, align: 'center' },
             { header: 'Status', key: 'status', width: 0.9 },
           ],
-          rows: recentActivity.map((item) => ({
+          rows: reportActivity.map((item) => ({
             date: new Date(item.date).toLocaleString(),
             type: item.type === 'inward' ? 'Inward' : 'Outward',
             materialName: item.materialName,
@@ -212,7 +224,7 @@ export default function Index() {
             { header: 'Type', key: 'type', width: 1 },
             { header: 'Status', key: 'status', width: 0.8 },
           ],
-          rows: latestAlerts.map((alert) => ({
+          rows: reportAlerts.map((alert) => ({
             date: new Date(alert.createdAt).toLocaleString(),
             title: alert.title,
             materialName: alert.materialName,
