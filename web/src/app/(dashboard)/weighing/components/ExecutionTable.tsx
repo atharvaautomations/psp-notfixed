@@ -33,6 +33,18 @@ const statusLabels: Record<ExecutionStatus, string> = {
   CANCELLED: 'CANCELLED',
 };
 
+function isPastScheduledDate(scheduledDate?: string | null) {
+  if (!scheduledDate) return false;
+  // scheduledDate is a YYYY-MM-DD calendar date; compare it against the local
+  // calendar date so the schedule expires the day after it was due.
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+    2,
+    '0'
+  )}-${String(now.getDate()).padStart(2, '0')}`;
+  return scheduledDate < today;
+}
+
 export function ExecutionTable({
   executions,
   onPrintAll,
@@ -106,6 +118,10 @@ export function ExecutionTable({
               const isRunning = execution.status === 'RUNNING';
               const isCompleted = execution.status === 'COMPLETED';
               const isStarting = startingId === execution.id;
+              const isExpired =
+                isCreated &&
+                (execution.scheduleStatus === 'EXPIRED' ||
+                  isPastScheduledDate(execution.scheduledDate));
 
               return (
                 <tr
@@ -125,10 +141,12 @@ export function ExecutionTable({
                   <td className="whitespace-nowrap px-6 py-4 text-sm">
                     <span
                       className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${
-                        statusStyles[execution.status]
+                        isExpired
+                          ? 'bg-red-100 text-red-700'
+                          : statusStyles[execution.status]
                       }`}
                     >
-                      {statusLabels[execution.status]}
+                      {isExpired ? 'EXPIRED' : statusLabels[execution.status]}
                     </span>
                   </td>
                   <td className="whitespace-nowrap px-6 py-4 text-sm text-gray-700">
@@ -140,7 +158,7 @@ export function ExecutionTable({
                   </td>
                   <td className="whitespace-nowrap px-6 py-4 text-sm">
                     <div className="flex flex-wrap items-center gap-2">
-                      {isCreated && (
+                      {isCreated && !isExpired && (
                         <>
                           <Button
                             size="sm"

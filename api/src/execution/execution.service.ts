@@ -948,6 +948,23 @@ export class ExecutionService {
           currentProcess = 'COMPLETED';
         }
 
+        // Completion timestamps for the master batch (kneader) and final batch
+        // (mixing, or kneader when the workflow has no mixing stage).
+        const masterBatchCompletedAt =
+          batch.masterBatch?.createdAt ??
+          (batch.kneaderStatus === BatchProcessStatus.COMPLETED
+            ? batch.kneaderExecution?.updatedAt ?? null
+            : null);
+
+        const mixingCompletedAt = batch.mixingExecution?.completedAt ?? null;
+
+        const finalBatchCompletedAt =
+          mixingCompletedAt ??
+          batch.finalBatch?.mixingCompletedAt ??
+          (batch.status === BatchExecutionStatus.COMPLETED
+            ? batch.completedAt ?? null
+            : null);
+
         return {
           id: batch.id,
           batchNumber: batch.batchNumber,
@@ -958,6 +975,10 @@ export class ExecutionService {
           mixingStatus: batch.mixingStatus,
 
           currentProcess,
+
+          masterBatchCompletedAt,
+          mixingCompletedAt,
+          finalBatchCompletedAt,
 
           weighing: {
             status: weighingStatus,

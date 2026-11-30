@@ -432,10 +432,10 @@ function BatchCard({ batch }: { batch: any }) {
               <p className="text-xs text-gray-500">Mixing Completed</p>
 
               <p className="mt-1 font-semibold font-mono text-sm">
-                {batch.mixingExecution?.completedAt
-                  ? formatDateTime(batch.mixingExecution.completedAt)
-                  : batch.finalBatch?.mixingCompletedAt
-                    ? formatDateTime(batch.finalBatch.mixingCompletedAt)
+                {batch.mixingCompletedAt
+                  ? formatDateTime(batch.mixingCompletedAt)
+                  : batch.finalBatchCompletedAt
+                    ? formatDateTime(batch.finalBatchCompletedAt)
                     : '—'}
               </p>
             </div>
@@ -487,7 +487,7 @@ function BatchCard({ batch }: { batch: any }) {
               <ProcessSection
                 title="Master Batch"
                 data={batch.masterBatch}
-                completionDate={batch.kneaderExecution?.completedAt || batch.masterBatch?.completedAt || null}
+                completionDate={batch.masterBatchCompletedAt || null}
               />
             </div>
           )}
@@ -498,7 +498,7 @@ function BatchCard({ batch }: { batch: any }) {
               <ProcessSection
                 title="Final Batch"
                 data={batch.finalBatch}
-                completionDate={batch.mixingExecution?.completedAt || batch.finalBatch?.mixingCompletedAt || batch.finalBatch?.completedAt || null}
+                completionDate={batch.finalBatchCompletedAt || null}
               />
             </div>
           )}

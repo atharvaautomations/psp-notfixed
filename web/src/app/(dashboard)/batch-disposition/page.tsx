@@ -2,7 +2,7 @@
 
 import React, { useState, useCallback } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { QrCode, Search, RefreshCw, AlertCircle, CheckCircle, XCircle, User, AlertTriangle } from 'lucide-react';
+import { QrCode, Search, RefreshCw, AlertCircle, CheckCircle, XCircle, User, AlertTriangle, Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -56,6 +56,12 @@ interface BatchDispositionData {
     name: string;
     date: string;
   } | null;
+  releaseInfo: {
+    releasedBy: string;
+    approvedBy: string;
+    supervisorName: string;
+    releaseDateTime: string;
+  } | null;
 }
 
 export default function BatchDispositionPage() {
@@ -66,12 +72,54 @@ export default function BatchDispositionPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Release info input state
+  const [releaseReleasedBy, setReleaseReleasedBy] = useState('');
+  const [releaseApprovedBy, setReleaseApprovedBy] = useState('');
+  const [releaseSupervisorName, setReleaseSupervisorName] = useState('');
+  const [releaseWriteMode, setReleaseWriteMode] = useState(false);
+  const [releaseInfo, setReleaseInfo] = useState<{
+    releasedBy: string;
+    approvedBy: string;
+    supervisorName: string;
+    releaseDateTime: string;
+  } | null>(null);
+
   const scanMutation = useMutation({
     mutationFn: async (value: string) => (await qcApi.scanQrForBatchDisposition(value)).data,
     onSuccess: (data) => {
       setBatchData(data);
       setError(null);
       setLoading(false);
+      // Clear any release info from a previously scanned batch before loading this one.
+      setReleaseInfo(null);
+      setReleaseReleasedBy('');
+      setReleaseApprovedBy('');
+      setReleaseSupervisorName('');
+      // Fetch existing release info for this batch
+      if (data.finalBatch.id) {
+        qcApi.getReleaseInfo(data.finalBatch.id).then(
+          (res) => {
+            const info = res.data;
+            if (info) {
+              setReleaseReleasedBy(info.releasedBy || '');
+              setReleaseApprovedBy(info.approvedBy || '');
+              setReleaseSupervisorName(info.supervisorName || '');
+              setReleaseInfo({
+                releasedBy: info.releasedBy || '',
+                approvedBy: info.approvedBy || '',
+                supervisorName: info.supervisorName || '',
+                releaseDateTime: info.releaseDateTime || '',
+              });
+              setReleaseWriteMode(false); // view mode
+            } else {
+              setReleaseWriteMode(true); // write mode
+            }
+          },
+          () => {
+            setReleaseWriteMode(true); // write mode on error (no existing info)
+          }
+        );
+      }
     },
     onError: (err: { response?: { data?: { message?: string } } }) => {
       setBatchData(null);
@@ -80,6 +128,65 @@ export default function BatchDispositionPage() {
       setError(message);
       toast({
         title: 'Unable to load batch disposition',
+        description: message,
+        variant: 'destructive',
+      });
+    },
+  });
+
+  const saveReleaseMutation = useMutation({
+    mutationFn: async () => {
+      if (!batchData?.finalBatch.id) throw new Error('No batch selected');
+      return await qcApi.saveReleaseInfo({
+        finalBatchId: batchData.finalBatch.id,
+        releasedBy: releaseReleasedBy,
+        approvedBy: releaseApprovedBy,
+        supervisorName: releaseSupervisorName,
+      });
+    },
+    onSuccess: (data) => {
+      toast({ title: 'Release information saved successfully.' });
+      setReleaseWriteMode(false);
+
+      // Use the saved record immediately so the view mode never shows stale
+      // placeholder values, then reconcile with the server copy below.
+      const saved = data?.data;
+      if (saved) {
+        setReleaseReleasedBy(saved.releasedBy || '');
+        setReleaseApprovedBy(saved.approvedBy || '');
+        setReleaseSupervisorName(saved.supervisorName || '');
+        setReleaseInfo({
+          releasedBy: saved.releasedBy || '',
+          approvedBy: saved.approvedBy || '',
+          supervisorName: saved.supervisorName || '',
+          releaseDateTime: saved.releaseDateTime || '',
+        });
+      }
+
+      // Refresh release info to show saved data
+      if (batchData?.finalBatch.id) {
+        qcApi.getReleaseInfo(batchData.finalBatch.id).then(
+          (res) => {
+            const info = res.data;
+            if (info) {
+              setReleaseReleasedBy(info.releasedBy || '');
+              setReleaseApprovedBy(info.approvedBy || '');
+              setReleaseSupervisorName(info.supervisorName || '');
+              setReleaseInfo({
+                releasedBy: info.releasedBy || '',
+                approvedBy: info.approvedBy || '',
+                supervisorName: info.supervisorName || '',
+                releaseDateTime: info.releaseDateTime || '',
+              });
+            }
+          }
+        );
+      }
+    },
+    onError: (err: any) => {
+      const message = err.response?.data?.message || 'Something went wrong.';
+      toast({
+        title: 'Unable to save release information',
         description: message,
         variant: 'destructive',
       });
@@ -435,7 +542,7 @@ export default function BatchDispositionPage() {
           )}
 
           {/* Release Information */}
-          {batchData.releasedBy && (
+          {batchData && (
             <Card className="border border-gray-200 p-6 bg-white shadow-sm">
               <div className="flex items-center gap-2 mb-4">
                 <div className="h-8 w-8 rounded-full bg-green-100 flex items-center justify-center">
@@ -446,22 +553,109 @@ export default function BatchDispositionPage() {
                   <p className="text-sm text-gray-500">Batch release authorization details</p>
                 </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="rounded-lg border border-gray-100 bg-gray-50 p-3">
-                  <p className="text-xs font-medium text-gray-500 uppercase tracking-tighter">
-                    Released By
-                  </p>
-                  <p className="mt-1 font-semibold text-gray-800">{batchData.releasedBy.name}</p>
-                </div>
+
+              {/* Auto-displayed Release Date / Time */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
                 <div className="rounded-lg border border-gray-100 bg-gray-50 p-3">
                   <p className="text-xs font-medium text-gray-500 uppercase tracking-tighter">
                     Release Date / Time
                   </p>
                   <p className="mt-1 font-mono font-semibold text-gray-800">
-                    {new Date(batchData.releasedBy.date).toLocaleString()}
+                    {releaseInfo?.releaseDateTime
+                      ? new Date(releaseInfo.releaseDateTime).toLocaleString()
+                      : '—'}
                   </p>
                 </div>
               </div>
+
+              {releaseWriteMode ? (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4">
+                    <div className="col-span-3 rounded-lg border border-gray-100 bg-white p-3">
+                      <Label className="text-xs font-medium text-gray-500 uppercase tracking-tighter block mb-2">
+                        Released By
+                      </Label>
+                      <Input
+                        value={releaseReleasedBy}
+                        onChange={(e) => setReleaseReleasedBy(e.target.value)}
+                        placeholder="Enter released by name"
+                        className="bg-white border-gray-200"
+                      />
+                    </div>
+                    <div className="rounded-lg border border-gray-100 bg-white p-3">
+                      <Label className="text-xs font-medium text-gray-500 uppercase tracking-tighter block mb-2">
+                        Approved By
+                      </Label>
+                      <Input
+                        value={releaseApprovedBy}
+                        onChange={(e) => setReleaseApprovedBy(e.target.value)}
+                        placeholder="Enter approved by name"
+                        className="bg-white border-gray-200"
+                      />
+                    </div>
+                    <div className="col-span-3 rounded-lg border border-gray-100 bg-white p-3">
+                      <Label className="text-xs font-medium text-gray-500 uppercase tracking-tighter block mb-2">
+                        Supervisor Name
+                      </Label>
+                      <Input
+                        value={releaseSupervisorName}
+                        onChange={(e) => setReleaseSupervisorName(e.target.value)}
+                        placeholder="Enter supervisor name"
+                        className="bg-white border-gray-200"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex justify-end">
+                    <Button
+                      onClick={() => saveReleaseMutation.mutate()}
+                      disabled={
+                        saveReleaseMutation.isPending ||
+                        !releaseReleasedBy.trim() ||
+                        !releaseApprovedBy.trim() ||
+                        !releaseSupervisorName.trim()
+                      }
+                      className="bg-green-600 hover:bg-green-700 text-white font-medium gap-1.5 shadow-sm"
+                    >
+                      {saveReleaseMutation.isPending ? (
+                        <>
+                          <Save className="h-4 w-4" /> Saving...
+                        </>
+                      ) : (
+                        <>
+                          <Save className="h-4 w-4" /> Save Release Info
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="rounded-lg border border-gray-100 bg-gray-50 p-3">
+                    <p className="text-xs font-medium text-gray-500 uppercase tracking-tighter">
+                      Released By
+                    </p>
+                    <p className="mt-1 font-semibold text-gray-800">
+                      {releaseInfo?.releasedBy || '—'}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-gray-100 bg-gray-50 p-3">
+                    <p className="text-xs font-medium text-gray-500 uppercase tracking-tighter">
+                      Approved By
+                    </p>
+                    <p className="mt-1 font-semibold text-gray-800">
+                      {releaseInfo?.approvedBy || '—'}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-gray-100 bg-gray-50 p-3">
+                    <p className="text-xs font-medium text-gray-500 uppercase tracking-tighter">
+                      Supervisor Name
+                    </p>
+                    <p className="mt-1 font-semibold text-gray-800">
+                      {releaseInfo?.supervisorName || '—'}
+                    </p>
+                  </div>
+                </div>
+              )}
             </Card>
           )}
         </div>

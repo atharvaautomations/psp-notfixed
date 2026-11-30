@@ -8,6 +8,7 @@ import { CreateQcInspectionDto } from './dto/create-qc-inspection.dto';
 import { SaveQcLabelInfoDto } from './dto/save-qc-label.dto';
 import { CreateRetestAuditDto } from './dto/create-retest-audit.dto';
 import { SaveQcSpecificationDraftDto } from './dto/save-specification-draft.dto';
+import { SaveQcReleaseInfoDto } from './dto/save-qc-release-info.dto';
 import { QcStatus, QcParameterResult } from '@prisma/client';
 
 @Injectable()
@@ -1251,6 +1252,42 @@ export class QcService {
     return this.prisma.qcRetestAudit.findFirst({
       where: { qcInspectionId: inspectionId },
       orderBy: { dateTime: 'desc' },
+    });
+  }
+
+  async saveReleaseInfo(dto: SaveQcReleaseInfoDto, userId: number) {
+    const finalBatch = await this.prisma.finalBatch.findUnique({
+      where: { id: dto.finalBatchId },
+    });
+
+    if (!finalBatch) {
+      throw new BadRequestException('Final Batch not found.');
+    }
+
+    // Check if release info already exists (save only once)
+    const existing = await this.prisma.qcReleaseInfo.findFirst({
+      where: { finalBatchId: dto.finalBatchId },
+    });
+
+    if (existing) {
+      throw new BadRequestException(
+        'Release information already exists for this batch. It can only be saved once.'
+      );
+    }
+
+    return await this.prisma.qcReleaseInfo.create({
+      data: {
+        finalBatchId: dto.finalBatchId,
+        releasedBy: dto.releasedBy,
+        approvedBy: dto.approvedBy,
+        supervisorName: dto.supervisorName,
+      },
+    });
+  }
+
+  async findReleaseInfo(finalBatchId: number) {
+    return this.prisma.qcReleaseInfo.findFirst({
+      where: { finalBatchId },
     });
   }
 }

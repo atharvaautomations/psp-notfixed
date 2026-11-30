@@ -405,4 +405,14 @@ export const qcApi = {
 
   getRetestAudit: (inspectionId: number) =>
     api.get(`/qc/retest-audit/${inspectionId}`),
+
+  saveReleaseInfo: (data: {
+    finalBatchId: number;
+    releasedBy: string;
+    approvedBy: string;
+    supervisorName: string;
+  }) => api.post('/qc/release-info', data),
+
+  getReleaseInfo: (finalBatchId: number) =>
+    api.get(`/qc/release-info/${finalBatchId}`),
 };

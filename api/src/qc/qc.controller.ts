@@ -27,6 +27,7 @@ import { CreateQcInspectionDto } from './dto/create-qc-inspection.dto';
 import { SaveQcLabelInfoDto } from './dto/save-qc-label.dto';
 import { CreateRetestAuditDto } from './dto/create-retest-audit.dto';
 import { SaveQcSpecificationDraftDto } from './dto/save-specification-draft.dto';
+import { SaveQcReleaseInfoDto } from './dto/save-qc-release-info.dto';
 
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
@@ -132,6 +133,19 @@ export class QcController {
   @Get('retest-audit/:inspectionId')
   getRetestAudit(@Param('inspectionId', ParseIntPipe) inspectionId: number) {
     return this.qcService.findRetestAudit(inspectionId);
+  }
+
+  @Post('release-info')
+  saveReleaseInfo(
+    @Body() dto: SaveQcReleaseInfoDto,
+    @CurrentUser() user: any
+  ) {
+    return this.qcService.saveReleaseInfo(dto, user.id);
+  }
+
+  @Get('release-info/:finalBatchId')
+  getReleaseInfo(@Param('finalBatchId', ParseIntPipe) finalBatchId: number) {
+    return this.qcService.findReleaseInfo(finalBatchId);
   }
 
   @Post('upload')

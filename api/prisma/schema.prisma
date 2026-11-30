@@ -510,6 +510,7 @@ model FinalBatch {
   qcInspections QcInspection[]
   labelInfo     QcLabelInfo[]
   qcBatchSpecification QcBatchSpecification?
+  qcReleaseInfo QcReleaseInfo[]
 
   @@index([recipeId])
 }
@@ -734,6 +735,24 @@ model QcLabelInfo {
 
   @@index([finalBatchId])
   @@index([qcInspectionId])
+}
+
+model QcReleaseInfo {
+  id Int @id @default(autoincrement())
+
+  finalBatchId Int
+  finalBatch   FinalBatch @relation(fields: [finalBatchId], references: [id], onDelete: Cascade)
+
+  releasedBy String
+  approvedBy String
+  supervisorName String
+
+  releaseDateTime DateTime @default(now())
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([finalBatchId])
 }
 
 model QcRetestAudit {

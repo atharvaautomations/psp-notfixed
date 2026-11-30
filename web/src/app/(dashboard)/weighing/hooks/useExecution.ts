@@ -44,6 +44,7 @@ export function useExecution() {
             batchCount: item.totalBatches,
             status: item.status,
             scheduledDate: item.scheduledDate ?? null,
+            scheduleStatus: item.scheduleStatus ?? null,
           }))
         : [];
     },
