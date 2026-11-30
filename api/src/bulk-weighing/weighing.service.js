@@ -217,25 +217,32 @@ let WeighingService = class WeighingService {
             include: {
                 schedules: {
                     where: {
-                        status: client_1.ScheduleStatus.PENDING,
+                        status: { in: [client_1.ScheduleStatus.PENDING, client_1.ScheduleStatus.EXPIRED] },
                     },
                     orderBy: { scheduleDate: 'asc' },
-                    take: 1,
                 },
             },
         });
-        return executions.map((execution) => ({
-            id: execution.id,
-            executionCode: execution.executionCode,
-            recipeId: execution.recipeId,
-            recipeName: execution.recipeName,
-            totalBatches: execution.totalBatches,
-            status: execution.status,
-            createdAt: execution.createdAt,
-            scheduledDate: execution.schedules?.[0]?.scheduleDate
-                ? new Date(execution.schedules[0].scheduleDate).toISOString().split('T')[0]
-                : null,
-        }));
+        return executions.map((execution) => {
+            // Prefer a still-pending schedule; fall back to an expired one so the
+            // weighing list can surface expiry even after statuses were refreshed.
+            const schedule = execution.schedules.find((s) => s.status === client_1.ScheduleStatus.PENDING) ??
+                execution.schedules.find((s) => s.status === client_1.ScheduleStatus.EXPIRED) ??
+                null;
+            return {
+                id: execution.id,
+                executionCode: execution.executionCode,
+                recipeId: execution.recipeId,
+                recipeName: execution.recipeName,
+                totalBatches: execution.totalBatches,
+                status: execution.status,
+                createdAt: execution.createdAt,
+                scheduledDate: schedule
+                    ? new Date(schedule.scheduleDate).toISOString().split('T')[0]
+                    : null,
+                scheduleStatus: schedule?.status ?? null,
+            };
+        });
     }
     async getFinalBatchQrs(executionId) {
         const finalBatches = await this.prisma.finalBatch.findMany({
