@@ -8,7 +8,7 @@ export default function QcPage() {
     <PageContainer>
       <Header
         title="Quality Control"
-        description="Perform quality inspections"
+        description="Configure QC specifications and perform quality inspections"
         icon="🧪"
       />
 

@@ -1,16 +1,52 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { SystemConfigService } from '../system-config/system-config.service';
 import { CreateQcSpecificationDto } from './dto/create-qc-specification.dto';
 import { UpdateQcSpecificationDto } from './dto/update-qc-specification.dto';
 import { ScanQcDto } from './dto/scan-qc.dto';
 import { CreateQcInspectionDto } from './dto/create-qc-inspection.dto';
 import { SaveQcLabelInfoDto } from './dto/save-qc-label.dto';
 import { CreateRetestAuditDto } from './dto/create-retest-audit.dto';
+import { SaveQcSpecificationDraftDto } from './dto/save-specification-draft.dto';
 import { QcStatus, QcParameterResult } from '@prisma/client';
 
 @Injectable()
 export class QcService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly systemConfigService: SystemConfigService,
+  ) {}
+
+  private computeMinMax(
+    targetValue: number | null | undefined,
+    tolerance: number | null | undefined,
+    toleranceType: string | null | undefined,
+  ): { minValue: number | null; maxValue: number | null } {
+    if (targetValue === undefined || targetValue === null) {
+      return { minValue: null, maxValue: null };
+    }
+    if (tolerance === undefined || tolerance === null) {
+      return { minValue: targetValue, maxValue: targetValue };
+    }
+    if (toleranceType === 'PERCENTAGE') {
+      return {
+        minValue: targetValue * (1 - tolerance / 100),
+        maxValue: targetValue * (1 + tolerance / 100),
+      };
+    }
+    return {
+      minValue: targetValue - tolerance,
+      maxValue: targetValue + tolerance,
+    };
+  }
+
+  private async getRetestLimitValue(): Promise<number> {
+    const setting = await this.prisma.systemSetting.findUnique({
+      where: { key: 'QC_RETEST_LIMIT' },
+    });
+    const parsed = setting?.value ? parseInt(setting.value, 10) : 1;
+    return Number.isNaN(parsed) || parsed < 0 ? 1 : parsed;
+  }
 
   async createSpecification(dto: CreateQcSpecificationDto) {
     // Check recipe exists
@@ -37,10 +73,85 @@ export class QcService {
       );
     }
 
+    // Calculate minValue/maxValue for each parameter
+    const computeMinMax = (targetValue: number | null | undefined, tolerance: number | null | undefined, toleranceType: string | null | undefined) => {
+      if (targetValue === undefined || targetValue === null || tolerance === undefined || tolerance === null) {
+        return { minValue: undefined, maxValue: undefined };
+      }
+      if (toleranceType === 'PERCENTAGE') {
+        return {
+          minValue: targetValue * (1 - tolerance / 100),
+          maxValue: targetValue * (1 + tolerance / 100),
+        };
+      }
+      return {
+        minValue: targetValue - tolerance,
+        maxValue: targetValue + tolerance,
+      };
+    };
+
+    // Build parameters array from dto.parameters or auto-seed from legacy fields
+    let specParameters: any[] = [];
+
+    if (dto.parameters && dto.parameters.length > 0) {
+      specParameters = dto.parameters.map((p, index) => {
+        const { minValue, maxValue } = computeMinMax(p.targetValue, p.tolerance, p.toleranceType);
+        return {
+          name: p.name,
+          testMethod: p.testMethod,
+          unit: p.unit,
+          targetValue: p.targetValue,
+          tolerance: p.tolerance,
+          toleranceType: p.toleranceType,
+          minValue,
+          maxValue,
+          displayOrder: p.displayOrder ?? index + 1,
+          isEnabled: p.isEnabled ?? true,
+          isDependentOnElongation: p.isDependentOnElongation ?? false,
+        };
+      });
+    } else {
+      // Auto-seed default parameters from legacy specification fields
+      const defaultParams = [
+        { name: 'Hardness', unit: 'Shore A', targetValue: dto.hardness ?? 60, displayOrder: 1, isDependentOnElongation: false },
+        { name: 'Specific Gravity', unit: 'g/cm³', targetValue: dto.specificGravity ?? 1.2, displayOrder: 2, isDependentOnElongation: false },
+        { name: 'Tensile Strength', unit: 'MPa', targetValue: dto.tensile ?? 15, displayOrder: 3, isDependentOnElongation: false },
+        { name: 'Elongation at Break', unit: '%', targetValue: dto.elongation ?? 300, displayOrder: 4, isDependentOnElongation: false },
+        { name: 'Rheometer', unit: 'dN·m', testMethod: 'ASTM D5289', targetValue: undefined, tolerance: undefined, toleranceType: undefined, displayOrder: 5, isDependentOnElongation: false },
+        { name: 'Rheometer ML', unit: 'dN·m', testMethod: 'ASTM D5289', targetValue: 2.7, tolerance: 0.75, toleranceType: 'ABSOLUTE', displayOrder: 6, isDependentOnElongation: true },
+        { name: 'Rheometer MH', unit: 'dN·m', testMethod: 'ASTM D5289', targetValue: 17.5, tolerance: 2.5, toleranceType: 'ABSOLUTE', displayOrder: 7, isDependentOnElongation: true },
+        { name: 'Scorch Time TS2', unit: 'min', testMethod: 'ASTM D5289', targetValue: 1.5, tolerance: 0.3, toleranceType: 'ABSOLUTE', displayOrder: 8, isDependentOnElongation: true },
+        { name: 'Cure Time TC90', unit: 'min', testMethod: 'ASTM D5289', targetValue: 5.0, tolerance: 1.0, toleranceType: 'ABSOLUTE', displayOrder: 9, isDependentOnElongation: true },
+        { name: 'Compression Set', unit: '%', targetValue: dto.compressionSet ?? 25, displayOrder: 10, isDependentOnElongation: false },
+      ];
+
+      specParameters = defaultParams.map((p, index) => {
+        const { minValue, maxValue } = computeMinMax(p.targetValue, p.tolerance, p.toleranceType);
+        return {
+          ...p,
+          minValue,
+          maxValue,
+        };
+      });
+    }
+
     const specification = await this.prisma.qcSpecification.create({
-      data: dto,
+      data: {
+        recipeId: dto.recipeId,
+        hardness: dto.hardness ?? null,
+        tensile: dto.tensile ?? null,
+        elongation: dto.elongation ?? null,
+        specificGravity: dto.specificGravity ?? null,
+        compressionSet: dto.compressionSet ?? null,
+        parameters: {
+          create: specParameters,
+        },
+      },
       include: {
         recipe: true,
+        parameters: {
+          orderBy: { displayOrder: 'asc' },
+        },
       },
     });
 
@@ -118,7 +229,7 @@ export class QcService {
       where: {
         id,
       },
-      data: dto,
+      data: dto as any,
       include: {
         recipe: true,
       },
@@ -249,13 +360,274 @@ export class QcService {
       }) as typeof specification;
     }
 
+    // Create or retrieve batch specification snapshot for this final batch
+    const computeMinMax = (targetValue: number | null | undefined, tolerance: number | null | undefined, toleranceType: string | null | undefined) => {
+      if (targetValue === undefined || targetValue === null || tolerance === undefined || tolerance === null) {
+        return { minValue: undefined, maxValue: undefined };
+      }
+      if (toleranceType === 'PERCENTAGE') {
+        return {
+          minValue: targetValue * (1 - tolerance / 100),
+          maxValue: targetValue * (1 + tolerance / 100),
+        };
+      }
+      return {
+        minValue: targetValue - tolerance,
+        maxValue: targetValue + tolerance,
+      };
+    };
+
+    let batchSpecification = await this.prisma.qcBatchSpecification.findUnique({
+      where: {
+        finalBatchId: finalBatch.id,
+      },
+      include: {
+        parameters: {
+          orderBy: { displayOrder: 'asc' },
+          include: {
+            specificationParameter: true,
+          },
+        },
+      },
+    });
+
+    if (!batchSpecification) {
+      batchSpecification = await this.prisma.qcBatchSpecification.create({
+        data: {
+          finalBatchId: finalBatch.id,
+          specificationId: specification.id,
+          parameters: {
+            create: specification.parameters.map((p, index) => {
+              const { minValue, maxValue } = computeMinMax(p.targetValue, p.tolerance, p.toleranceType);
+              return {
+                specificationParameterId: p.id,
+                name: p.name,
+                testMethod: p.testMethod,
+                unit: p.unit,
+                targetValue: p.targetValue,
+                tolerance: p.tolerance,
+                toleranceType: p.toleranceType,
+                minValue,
+                maxValue,
+                displayOrder: p.displayOrder,
+                isEnabled: p.isEnabled,
+              };
+            }),
+          },
+        },
+        include: {
+          parameters: {
+            orderBy: { displayOrder: 'asc' },
+            include: {
+              specificationParameter: true,
+            },
+          },
+        },
+      });
+    }
+
+    // Completed attempts only (drafts are not inspection attempts)
+    const [existingAttempts, draftInspection, previousAudits, retestLimit] =
+      await Promise.all([
+        this.prisma.qcInspection.count({
+          where: { finalBatchId: finalBatch.id, isDraft: false },
+        }),
+        this.prisma.qcInspection.findFirst({
+          where: { finalBatchId: finalBatch.id, isDraft: true },
+          include: { parameters: true },
+          orderBy: { updatedAt: 'desc' },
+        }),
+        this.prisma.qcRetestAudit.findMany({
+          where: { qcInspection: { finalBatchId: finalBatch.id } },
+          orderBy: { dateTime: 'asc' },
+        }),
+        this.getRetestLimitValue(),
+      ]);
+
     return {
       finalBatchId: finalBatch.id,
       qrId: finalBatch.qrId,
       recipe: finalBatch.recipe,
       batch: finalBatch.executionBatch,
       specification,
+      batchSpecification: {
+        id: batchSpecification.id,
+        parameters: batchSpecification.parameters.map((p) => ({
+          id: p.id,
+          specificationParameterId: p.specificationParameterId,
+          name: p.name,
+          testMethod: p.testMethod,
+          unit: p.unit,
+          targetValue: p.targetValue,
+          tolerance: p.tolerance,
+          toleranceType: p.toleranceType,
+          minValue: p.minValue,
+          maxValue: p.maxValue,
+          displayOrder: p.displayOrder,
+          isEnabled: p.isEnabled,
+          isDependentOnElongation: p.specificationParameter?.isDependentOnElongation ?? false,
+        })),
+      },
+      draftInspection: draftInspection
+        ? {
+            id: draftInspection.id,
+            parameters: draftInspection.parameters.map((p) => ({
+              batchSpecificationParameterId: p.batchSpecificationParameterId,
+              testMethod: p.testMethod,
+              unit: p.unit,
+              specificationText: p.specificationText,
+              isEnabled: p.isEnabled,
+            })),
+          }
+        : null,
+      previousAudits,
+      retestLimit,
+      attemptCount: existingAttempts,
     };
+  }
+
+  async saveSpecificationDraft(dto: SaveQcSpecificationDraftDto, userId: number) {
+    const finalBatch = await this.prisma.finalBatch.findUnique({
+      where: { id: dto.finalBatchId },
+    });
+
+    if (!finalBatch) {
+      throw new BadRequestException('Final Batch not found.');
+    }
+
+    const batchSpecification = await this.prisma.qcBatchSpecification.findUnique({
+      where: { finalBatchId: dto.finalBatchId },
+      include: { parameters: true },
+    });
+
+    if (!batchSpecification) {
+      throw new BadRequestException(
+        'Batch specification not found. Scan the Final Batch QR code first.'
+      );
+    }
+
+    const completedAttempts = await this.prisma.qcInspection.count({
+      where: { finalBatchId: dto.finalBatchId, isDraft: false },
+    });
+
+    if (completedAttempts > 0) {
+      throw new BadRequestException(
+        'This batch already has a completed inspection. Use retest mode to add another attempt.'
+      );
+    }
+
+    const paramMap = new Map(
+      batchSpecification.parameters.map((p) => [p.id, p])
+    );
+
+    for (const p of dto.parameters) {
+      if (!paramMap.has(p.batchSpecificationParameterId)) {
+        throw new BadRequestException(
+          'Invalid batch specification parameter for this inspection.'
+        );
+      }
+    }
+
+    const draftParameterRows = dto.parameters.map((p) => {
+      const existing = paramMap.get(p.batchSpecificationParameterId)!;
+      const targetValue =
+        p.targetValue !== undefined ? p.targetValue : existing.targetValue;
+      const tolerance =
+        p.tolerance !== undefined ? p.tolerance : existing.tolerance;
+      const toleranceType =
+        p.toleranceType !== undefined ? p.toleranceType : existing.toleranceType;
+      const { minValue, maxValue } = this.computeMinMax(
+        targetValue,
+        tolerance,
+        toleranceType
+      );
+
+      return {
+        batchSpecificationParameterId: p.batchSpecificationParameterId,
+        targetValue,
+        tolerance,
+        toleranceType,
+        minValue,
+        maxValue,
+        testMethod: p.testMethod ?? existing.testMethod,
+        unit: p.unit ?? existing.unit,
+        specificationText: p.specificationText ?? null,
+        isEnabled: p.isEnabled ?? false,
+      };
+    });
+
+    const existingDraft = await this.prisma.qcInspection.findFirst({
+      where: { finalBatchId: dto.finalBatchId, isDraft: true },
+    });
+
+    const inspection = await this.prisma.$transaction(async (tx) => {
+      for (const row of draftParameterRows) {
+        await tx.qcBatchSpecificationParameter.update({
+          where: { id: row.batchSpecificationParameterId },
+          data: {
+            targetValue: row.targetValue,
+            tolerance: row.tolerance,
+            toleranceType: row.toleranceType,
+            minValue: row.minValue,
+            maxValue: row.maxValue,
+            testMethod: row.testMethod,
+            unit: row.unit,
+            isEnabled: row.isEnabled,
+          },
+        });
+      }
+
+      const parameterCreateData = draftParameterRows.map((row) => ({
+        batchSpecificationParameterId: row.batchSpecificationParameterId,
+        targetValue: row.targetValue,
+        testMethod: row.testMethod,
+        unit: row.unit,
+        specificationText: row.specificationText,
+        isEnabled: row.isEnabled,
+        actualValue: null,
+        result: null,
+      }));
+
+      if (existingDraft) {
+        await tx.qcInspectionParameter.deleteMany({
+          where: { inspectionId: existingDraft.id },
+        });
+
+        return tx.qcInspection.update({
+          where: { id: existingDraft.id },
+          data: {
+            remarks: '[SPEC_SAVED]',
+            parameters: { create: parameterCreateData },
+          },
+          include: { parameters: true },
+        });
+      }
+
+      return tx.qcInspection.create({
+        data: {
+          finalBatchId: dto.finalBatchId,
+          qcSpecificationId: batchSpecification.specificationId,
+          batchSpecificationId: batchSpecification.id,
+          attemptNumber: 1,
+          inspectedById: userId,
+          overallResult: null,
+          status: QcStatus.PASS,
+          isDraft: true,
+          remarks: '[SPEC_SAVED]',
+          parameters: { create: parameterCreateData },
+        },
+        include: { parameters: true },
+      });
+    });
+
+    return {
+      message: 'QC Specification saved. Complete the inspection to enter test results.',
+      inspection,
+    };
+  }
+
+  async findRetestLimit() {
+    return { limit: await this.getRetestLimitValue() };
   }
 
   async scanQrForBatchDisposition(qrId: string) {
@@ -291,12 +663,12 @@ export class QcService {
           },
         },
         qcInspections: {
-          orderBy: { testedAt: 'desc' },
-          take: 1,
+          where: { isDraft: false },
+          orderBy: [{ attemptNumber: 'desc' }, { testedAt: 'desc' }],
           include: {
             parameters: {
               include: {
-                specificationParameter: true,
+                batchSpecificationParameter: true,
               },
             },
             inspectedBy: {
@@ -321,10 +693,13 @@ export class QcService {
       );
     }
 
-    // Check if retest is available (FAIL status without retest)
-    const isRetested = latestInspection.remarks?.includes('[RETESTED]');
-    const isFailed = latestInspection.status === 'FAIL' || latestInspection.status === 'RETEST';
-    const canRetest = isFailed && !isRetested;
+    // A failed batch with retest attempts remaining must be retested first
+    const completedAttempts = finalBatch.qcInspections;
+    const retestsUsed = Math.max(completedAttempts.length - 1, 0);
+    const retestLimit = await this.getRetestLimitValue();
+    const latestResult = latestInspection.overallResult ?? latestInspection.status;
+    const isFailed = latestResult === 'FAIL' || latestResult === 'RETEST';
+    const canRetest = isFailed && retestsUsed < retestLimit;
 
     if (canRetest) {
       throw new BadRequestException(
@@ -427,146 +802,305 @@ export class QcService {
       throw new BadRequestException('Final Batch not found.');
     }
 
-    const specification = await this.prisma.qcSpecification.findUnique({
-      where: { recipeId: finalBatch.recipeId },
-      include: { parameters: { orderBy: { displayOrder: 'asc' } } },
+    // Get or create batch specification snapshot
+    let batchSpecification = await this.prisma.qcBatchSpecification.findUnique({
+      where: {
+        finalBatchId: dto.finalBatchId,
+      },
+      include: {
+        parameters: {
+          orderBy: { displayOrder: 'asc' },
+          include: {
+            specificationParameter: true,
+          },
+        },
+      },
     });
 
-    if (!specification) {
-      throw new BadRequestException('QC Specification not found for this recipe.');
-    }
-
-    const specParamMap = new Map(specification.parameters.map(p => [p.id, p]));
-
-    // Filter enabled parameters
-    const enabledParams = dto.parameters.filter((p) => p.isEnabled !== false);
-
-    // Validate that at least one parameter is enabled
-    if (enabledParams.length === 0) {
-      throw new BadRequestException(
-        'At least one test parameter must be enabled for inspection.'
-      );
-    }
-
-    // Validate each enabled parameter
-    for (const param of enabledParams) {
-      // Skip Rheometer parent - it's a category header, not a measurable parameter
-      if (param.specificationParameterId) {
-        const specParam = specParamMap.get(param.specificationParameterId);
-        if (specParam && specParam.name === 'Rheometer') continue;
-      }
-
-      if (!specParamMap.has(param.specificationParameterId)) {
-        throw new BadRequestException(
-          'Invalid test parameter for this recipe specification.'
-        );
-      }
-
-      if (!param.actualValue || param.actualValue.trim() === '') {
-        throw new BadRequestException(
-          'All enabled parameters must have a valid actual value.'
-        );
-      }
-      if (!param.result) {
-        throw new BadRequestException(
-          'All enabled parameters must have a result (PASS or FAIL).'
-        );
-      }
-    }
-
-    // Calculate overall result: if ANY enabled parameter is FAIL -> FAIL; else PASS
-    const overallResult = this.calculateOverallResult(
-      enabledParams.map((p) => p.result!) as QcParameterResult[]
-    );
-
-    // Check if this is a RETEST of an existing inspection
-    if (dto.inspectionId) {
-      const existingInspection = await this.prisma.qcInspection.findUnique({
-        where: { id: dto.inspectionId },
-        include: { parameters: true },
+    if (!batchSpecification) {
+      const specification = await this.prisma.qcSpecification.findUnique({
+        where: { recipeId: finalBatch.recipeId },
+        include: { parameters: { orderBy: { displayOrder: 'asc' } } },
       });
 
-      if (!existingInspection) {
+      if (!specification) {
+        throw new BadRequestException('QC Specification not found for this recipe.');
+      }
+
+      const computeMinMax = (targetValue: number | null | undefined, tolerance: number | null | undefined, toleranceType: string | null | undefined) => {
+        if (targetValue === undefined || targetValue === null || tolerance === undefined || tolerance === null) {
+          return { minValue: undefined, maxValue: undefined };
+        }
+        if (toleranceType === 'PERCENTAGE') {
+          return {
+            minValue: targetValue * (1 - tolerance / 100),
+            maxValue: targetValue * (1 + tolerance / 100),
+          };
+        }
+        return {
+          minValue: targetValue - tolerance,
+          maxValue: targetValue + tolerance,
+        };
+      };
+
+      batchSpecification = await this.prisma.qcBatchSpecification.create({
+        data: {
+          finalBatchId: dto.finalBatchId,
+          specificationId: specification.id,
+          parameters: {
+            create: specification.parameters.map((p) => {
+              const { minValue, maxValue } = computeMinMax(p.targetValue, p.tolerance, p.toleranceType);
+              return {
+                specificationParameterId: p.id,
+                name: p.name,
+                testMethod: p.testMethod,
+                unit: p.unit,
+                targetValue: p.targetValue,
+                tolerance: p.tolerance,
+                toleranceType: p.toleranceType,
+                minValue,
+                maxValue,
+                displayOrder: p.displayOrder,
+                isEnabled: p.isEnabled,
+              };
+            }),
+          },
+        },
+        include: {
+          parameters: {
+            orderBy: { displayOrder: 'asc' },
+            include: {
+              specificationParameter: true,
+            },
+          },
+        },
+      });
+    }
+
+    const batchSpecParamMap = new Map(
+      batchSpecification.parameters.map((p) => [p.id, p])
+    );
+
+    const retestLimit = await this.getRetestLimitValue();
+
+    // Completed attempts only - drafts are not counted as attempts
+    const existingAttempts = await this.prisma.qcInspection.count({
+      where: { finalBatchId: dto.finalBatchId, isDraft: false },
+    });
+
+    // Determine if this is a retest
+    let parentInspection: any = null;
+    let attemptNumber = 1;
+
+    if (dto.inspectionId) {
+      parentInspection = await this.prisma.qcInspection.findUnique({
+        where: { id: dto.inspectionId },
+      });
+
+      if (!parentInspection) {
         throw new BadRequestException('Original inspection for retest not found.');
       }
 
-      if (existingInspection.finalBatchId !== dto.finalBatchId) {
+      if (parentInspection.finalBatchId !== dto.finalBatchId) {
         throw new BadRequestException('Inspection ID does not match the provided final batch ID.');
       }
 
-      if (existingInspection.remarks?.includes('[RETESTED]')) {
+      if (parentInspection.isDraft) {
         throw new BadRequestException(
-          'This QC inspection has already been retested once. Only one retest is allowed. The inspection remains in its final status.'
+          'The selected inspection is still a draft. Complete it before retesting.'
         );
       }
 
-      // Update the existing inspection with retest results
-      const updatedRemarks = dto.remarks
-        ? `${dto.remarks.replace(/\[RETESTED\]/g, '').trim()} [RETESTED]`
-        : '[RETESTED]';
+      const parentResult = parentInspection.overallResult ?? parentInspection.status;
+      if (parentResult === QcStatus.PASS) {
+        throw new BadRequestException(
+          'This batch already passed QC. Retest is not allowed.'
+        );
+      }
 
-      const updatedInspection = await this.prisma.$transaction(async (tx) => {
-        // Delete old parameters for this inspection
-        await tx.qcInspectionParameter.deleteMany({
-          where: { inspectionId: existingInspection.id },
-        });
+      // Retests already used = completed attempts minus the initial inspection
+      const retestsUsed = Math.max(existingAttempts - 1, 0);
+      if (retestsUsed >= retestLimit) {
+        throw new BadRequestException(
+          `Maximum retest limit (${retestLimit}) reached for this batch. No further retests allowed.`
+        );
+      }
 
-        // Update inspection and create new parameters
-        return tx.qcInspection.update({
-          where: { id: existingInspection.id },
-          data: {
-            overallResult,
-            status: overallResult === 'PASS' ? QcStatus.PASS : QcStatus.FAIL,
-            remarks: updatedRemarks,
-            testedAt: new Date(),
-            inspectedById: userId,
-            parameters: {
-              create: this.buildParameterRows(dto, specParamMap),
-            },
-          },
-          include: {
-            finalBatch: { include: { recipe: true, executionBatch: { include: { execution: true } } } },
-            qcSpecification: true,
-            parameters: { include: { specificationParameter: true } },
-            files: true,
-          },
-        });
-      });
+      // Corrective action is mandatory for retests
+      if (!dto.correctiveAction) {
+        throw new BadRequestException(
+          'Corrective action details are required for retest attempts.'
+        );
+      }
 
-      return {
-        message: `QC Retest saved successfully. Overall Result: ${updatedInspection.overallResult}`,
-        inspection: updatedInspection,
-      };
+      attemptNumber = parentInspection.attemptNumber + 1;
+    } else {
+      // Initial inspection - check if attempts already exist
+      if (existingAttempts > 0) {
+        throw new BadRequestException(
+          'An inspection already exists for this batch. Use retest mode instead.'
+        );
+      }
     }
 
-    // Create fresh inspection with parameters in transaction
+    // Validate that every enabled, measurable parameter has a numeric actual value
+    for (const param of dto.parameters) {
+      const batchSpecParam = batchSpecParamMap.get(
+        param.batchSpecificationParameterId
+      );
+      if (!batchSpecParam) {
+        throw new BadRequestException(
+          'Invalid batch specification parameter for this inspection.'
+        );
+      }
+      const isRheometerParent =
+        batchSpecParam.name.trim().toLowerCase() === 'rheometer';
+      if (param.isEnabled === false || isRheometerParent) continue;
+
+      const raw = param.actualValue;
+      if (raw === undefined || raw === null || String(raw).trim() === '') {
+        throw new BadRequestException(
+          `Actual value is required for "${batchSpecParam.name}".`
+        );
+      }
+      if (Number.isNaN(parseFloat(String(raw)))) {
+        throw new BadRequestException(
+          `Actual value for "${batchSpecParam.name}" must be numeric.`
+        );
+      }
+    }
+
+    // Build parameter map from batch specification
+    const buildParameterRows = (params: any[]) => {
+      return params.map((param) => {
+        const batchSpecParam = batchSpecParamMap.get(param.batchSpecificationParameterId);
+        if (!batchSpecParam) {
+          throw new BadRequestException(
+            'Invalid batch specification parameter for this inspection.'
+          );
+        }
+
+        // Auto-calculate PASS/FAIL based on actual value vs target ± tolerance
+        let calculatedResult: QcParameterResult | null = null;
+        if (param.actualValue !== undefined && param.actualValue !== null && param.actualValue.trim() !== '') {
+          const actualNum = parseFloat(param.actualValue);
+          const target = batchSpecParam.targetValue;
+          const tolerance = batchSpecParam.tolerance;
+          const toleranceType = batchSpecParam.toleranceType;
+
+          if (target !== null && target !== undefined && !isNaN(actualNum)) {
+            let minValue: number | null = null;
+            let maxValue: number | null = null;
+
+            if (toleranceType === 'PERCENTAGE' && tolerance !== null && tolerance !== undefined) {
+              minValue = target * (1 - tolerance / 100);
+              maxValue = target * (1 + tolerance / 100);
+            } else if (tolerance !== null && tolerance !== undefined) {
+              minValue = target - tolerance;
+              maxValue = target + tolerance;
+            } else {
+              minValue = target;
+              maxValue = target;
+            }
+
+            if (minValue !== null && maxValue !== null && actualNum >= minValue && actualNum <= maxValue) {
+              calculatedResult = QcParameterResult.PASS;
+            } else {
+              calculatedResult = QcParameterResult.FAIL;
+            }
+          }
+        }
+
+        return {
+          batchSpecificationParameter: { connect: { id: param.batchSpecificationParameterId } },
+          actualValue: param.actualValue ?? null,
+          result: calculatedResult ?? param.result ?? null,
+          observations: param.observations || '',
+          isEnabled: param.isEnabled ?? true,
+          testMethod: param.testMethod ?? null,
+          unit: param.unit ?? null,
+          specificationText: param.specificationText ?? null,
+          targetValue: batchSpecParam.targetValue ?? null,
+          ...(param.files && param.files.length > 0
+            ? {
+                files: {
+                  create: param.files.map((file: { fileName: string; filePath: string; fileSize?: number; mimeType?: string }) => ({
+                    fileName: file.fileName,
+                    filePath: file.filePath,
+                    fileSize: file.fileSize ?? null,
+                    mimeType: file.mimeType ?? null,
+                    uploadedById: userId,
+                  })),
+                },
+              }
+            : {}),
+        };
+      });
+    };
+
+    // Calculate overall result from calculated parameter results
+    const parameterRows = buildParameterRows(dto.parameters);
+    const calculatedResults = parameterRows
+      .filter((p) => p.isEnabled !== false && p.result !== null)
+      .map((p) => p.result!);
+
+    const overallResult = this.calculateOverallResult(calculatedResults);
+
+    // Create inspection attempt in transaction
     const inspection = await this.prisma.$transaction(async (tx) => {
+      // A pending specification draft is superseded by the completed inspection
+      await tx.qcInspection.deleteMany({
+        where: { finalBatchId: dto.finalBatchId, isDraft: true },
+      });
+
       const created = await tx.qcInspection.create({
         data: {
           finalBatchId: dto.finalBatchId,
-          qcSpecificationId: specification.id,
+          qcSpecificationId: batchSpecification.specificationId,
+          batchSpecificationId: batchSpecification.id,
+          attemptNumber,
+          parentInspectionId: parentInspection?.id ?? undefined,
           inspectedById: userId,
           overallResult,
           remarks: dto.remarks || '',
-          status: overallResult === 'PASS' ? QcStatus.PASS : QcStatus.FAIL,
+          status: overallResult,
+          isDraft: false,
           parameters: {
-            create: this.buildParameterRows(dto, specParamMap),
+            create: parameterRows,
           },
         },
         include: {
           finalBatch: { include: { recipe: true, executionBatch: { include: { execution: true } } } },
           qcSpecification: true,
-          parameters: { include: { specificationParameter: true } },
+          parameters: { include: { batchSpecificationParameter: true } },
           files: true,
         },
       });
+
+      // Create corrective action record for retest attempts
+      if (dto.correctiveAction && parentInspection) {
+        await tx.qcRetestAudit.create({
+          data: {
+            qcInspectionId: created.id,
+            stage: dto.correctiveAction.stage,
+            deviation: dto.correctiveAction.deviation,
+            reason: dto.correctiveAction.reason,
+            actionTaken: dto.correctiveAction.actionTaken,
+            approvedBy: dto.correctiveAction.approvedBy,
+            ...(dto.correctiveAction.dateTime
+              ? { dateTime: new Date(dto.correctiveAction.dateTime) }
+              : {}),
+          },
+        });
+      }
 
       return created;
     });
 
     return {
-      message: `QC Inspection saved successfully. Overall Result: ${inspection.overallResult}`,
+      message: `QC Inspection attempt #${attemptNumber} saved successfully. Overall Result: ${overallResult}`,
       inspection,
+      attemptNumber,
     };
   }
 
@@ -581,23 +1115,6 @@ export class QcService {
 
     // All PASS
     return QcStatus.PASS;
-  }
-
-  private buildParameterRows(dto: CreateQcInspectionDto, specParamMap: Map<number, any>) {
-    return dto.parameters.map((param) => {
-      const specParam = specParamMap.get(param.specificationParameterId);
-      return {
-        specificationParameter: { connect: { id: param.specificationParameterId } },
-        actualValue: param.actualValue ?? null,
-        result: param.result,
-        observations: param.observations || '',
-        isEnabled: param.isEnabled ?? true,
-        testMethod: param.testMethod ?? null,
-        unit: param.unit ?? null,
-        specificationText: param.specificationText ?? null,
-        targetValue: specParam?.targetValue ?? null,
-      };
-    });
   }
 
   async findAllInspections() {
@@ -615,7 +1132,7 @@ export class QcService {
         },
         parameters: {
           include: {
-            specificationParameter: true,
+            batchSpecificationParameter: true,
           },
         },
         files: true,
@@ -645,7 +1162,7 @@ export class QcService {
         },
         parameters: {
           include: {
-            specificationParameter: true,
+            batchSpecificationParameter: true,
           },
         },
         files: true,
@@ -725,6 +1242,7 @@ export class QcService {
         reason: dto.reason,
         actionTaken: dto.actionTaken,
         approvedBy: dto.approvedBy,
+        ...(dto.dateTime ? { dateTime: new Date(dto.dateTime) } : {}),
       },
     });
   }

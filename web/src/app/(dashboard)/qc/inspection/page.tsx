@@ -16,6 +16,9 @@ import {
   type ScanQcResponse,
   type SaveLabelInfoDto,
   type CreateInspectionResponse,
+  type QcSpecificationParameter,
+  type InspectionPayload,
+  type QcUploadedFileMeta,
 } from '../services/qc.api';
 import QcInspectionTable from '../components/QcInspectionTable';
 import { RetestAuditTable, type RetestAuditData } from '../components/RetestAuditTable';
@@ -35,8 +38,7 @@ export default function QcInspectionWorkspace() {
   const [labelInfo, setLabelInfo] = useState<SaveLabelInfoDto | null>(null);
   const [retestAuditData, setRetestAuditData] = useState<RetestAuditData | null>(null);
   const [retestAuditComplete, setRetestAuditComplete] = useState(false);
-  const [pendingRetestData, setPendingRetestData] = useState<{ parameters: QcInspectionParameterInputDto[]; filesMap: Record<number, File> } | null>(null);
-  const isSavingRetestRef = useRef(false);
+  const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(false);
 
   // Track initialization to prevent re-initialization loops
@@ -71,55 +73,33 @@ export default function QcInspectionWorkspace() {
   // Keep ref updated
   scanMutationRef.current = scanMutation;
 
-  const handleSaveSuccess = useCallback(async (res: CreateInspectionResponse) => {
+  const handleInspectionSuccess = useCallback((res: CreateInspectionResponse) => {
     toast({ title: res.message || 'Inspection saved successfully' });
     queryClient.invalidateQueries({ queryKey: ['qc-inspections'] });
+    queryClient.invalidateQueries({ queryKey: ['qc-retest-limit'] });
 
-    if (isRetest && retestAuditData && res.inspection?.id) {
-      try {
-        await qcApi.createRetestAudit({
-          qcInspectionId: res.inspection.id,
-          stage: retestAuditData.stage,
-          deviation: retestAuditData.deviation,
-          reason: retestAuditData.reason,
-          actionTaken: retestAuditData.actionTaken,
-          approvedBy: retestAuditData.approvedBy,
-        });
-      } catch (auditErr) {
-        console.warn('Failed to save retest audit:', auditErr);
-      }
-    }
+    const result = res.inspection?.overallResult ?? res.inspection?.status;
+    // Show QC Label Information dialog only for retests or an initial PASS.
+    const shouldShowLabelInfo = isRetest || result === 'PASS';
 
-    // Show QC Label Information dialog only for:
-    // - Initial inspection PASS
-    // - Retest PASS or FAIL
-    // Not for initial inspection FAIL
-    const shouldShowLabelInfo = !isSavingRetestRef.current && (isRetest || res.inspection?.overallResult === 'PASS');
-
-    if (isSavingRetestRef.current) {
-      isSavingRetestRef.current = false;
-      router.push('/qc');
-      return;
-    }
-
-    if (shouldShowLabelInfo) {
+    if (shouldShowLabelInfo && batch) {
       setLabelInfo({
-        finalBatchId: batch?.finalBatchId ?? 0,
+        finalBatchId: batch.finalBatchId,
         qcInspectionId: res.inspection?.id,
         customerName: '',
         partName: '',
         partNumber: '',
         expiryDate: '',
         compoundName: '',
-        qcStatus: res.inspection?.overallResult || res.inspection?.status || 'PASS',
+        qcStatus: result || 'PASS',
       });
       setLabelInfoDialog(true);
     } else {
       router.push('/qc');
     }
-  }, [queryClient, isRetest, retestAuditData, batch, qcApi, router]);
+  }, [queryClient, isRetest, batch, router]);
 
-  const handleSaveError = useCallback((err: { response?: { data?: { message?: string } } }) => {
+  const handleInspectionError = useCallback((err: { response?: { data?: { message?: string } } }) => {
     toast({
       title: 'Unable to save inspection',
       description: err.response?.data?.message || 'Something went wrong.',
@@ -128,51 +108,43 @@ export default function QcInspectionWorkspace() {
   }, []);
 
   const createInspectionOptions = useMemo(() => ({
-    mutationFn: async (payload: { finalBatchId: number; parameters: QcInspectionParameterInputDto[]; inspectionId?: number }) =>
+    mutationFn: async (payload: InspectionPayload) =>
       (await qcApi.createInspection(payload)).data,
-    onSuccess: handleSaveSuccess,
-    onError: handleSaveError,
-  }), [handleSaveSuccess, handleSaveError]);
+    onSuccess: handleInspectionSuccess,
+    onError: handleInspectionError,
+  }), [handleInspectionSuccess, handleInspectionError]);
 
   const createInspection = useMutation(createInspectionOptions);
   const createInspectionRef = useRef(createInspection);
   createInspectionRef.current = createInspection;
 
-  const handleLabelInfoSuccess = useCallback(async () => {
+  const handleSaveSpecificationSuccess = useCallback(() => {
+    toast({ title: 'QC Specification saved. Complete the inspection from history.' });
+    queryClient.invalidateQueries({ queryKey: ['qc-inspections'] });
+    router.push('/qc');
+  }, [queryClient, router]);
+
+  const handleSaveSpecificationError = useCallback((err: { response?: { data?: { message?: string } } }) => {
+    toast({
+      title: 'Unable to save specification',
+      description: err.response?.data?.message || 'Something went wrong.',
+      variant: 'destructive',
+    });
+  }, []);
+
+  const saveSpecificationMutation = useMutation({
+    mutationFn: async (payload: Parameters<typeof qcApi.saveSpecificationDraft>[0]) =>
+      (await qcApi.saveSpecificationDraft(payload)).data,
+    onSuccess: handleSaveSpecificationSuccess,
+    onError: handleSaveSpecificationError,
+  });
+
+  const handleLabelInfoSuccess = useCallback(() => {
     toast({ title: 'QC Label Information saved successfully' });
     setLabelInfoDialog(false);
     setLabelInfo(null);
-
-    if (pendingRetestData) {
-      isSavingRetestRef.current = true;
-      const { parameters, filesMap } = pendingRetestData;
-      setPendingRetestData(null);
-
-      // Upload files first, then save inspection
-      const fileUploadPromises = Object.entries(filesMap).map(
-        async ([paramIdStr, file]) => {
-          const paramId = Number(paramIdStr);
-          try {
-            const formData = new FormData();
-            formData.append('file', file);
-            formData.append('parameterId', String(paramId));
-            formData.append('finalBatchId', String(batch?.finalBatchId));
-            await qcApi.uploadFile(formData);
-          } catch (uploadErr) {
-            console.warn(`File upload for parameter ${paramId} skipped:`, uploadErr);
-          }
-        }
-      );
-
-      if (fileUploadPromises.length > 0) {
-        await Promise.allSettled(fileUploadPromises);
-      }
-
-      createInspectionRef.current.mutate({ finalBatchId: batch?.finalBatchId ?? 0, parameters, inspectionId: retestId ? Number(retestId) : undefined });
-    } else {
-      router.push('/qc');
-    }
-  }, [router, pendingRetestData, retestId, batch, qcApi]);
+    router.push('/qc');
+  }, [router]);
 
   const handleLabelInfoError = useCallback((err: { response?: { data?: { message?: string } } }) => {
     toast({
@@ -190,8 +162,6 @@ export default function QcInspectionWorkspace() {
   }), [handleLabelInfoSuccess, handleLabelInfoError]);
 
   const saveLabelInfoMutation = useMutation(saveLabelInfoOptions);
-  const saveLabelInfoRef = useRef(saveLabelInfoMutation);
-  saveLabelInfoRef.current = saveLabelInfoMutation;
 
   // Scan batch on mount (only once, using ref to avoid scanMutation dependency)
   useEffect(() => {
@@ -202,67 +172,108 @@ export default function QcInspectionWorkspace() {
     }
   }, [qrId]);
 
-  // Initialize form parameters from batch specification (initial inspection)
+  const specificationParameters = useMemo<QcSpecificationParameter[]>(() => {
+    const batchSpecParams = batch?.batchSpecification?.parameters;
+    if (batchSpecParams && batchSpecParams.length > 0) {
+      return batchSpecParams.map((p) => ({
+        id: p.id,
+        specificationId: p.specificationParameterId,
+        name: p.name,
+        testMethod: p.testMethod ?? undefined,
+        unit: p.unit ?? undefined,
+        targetValue: p.targetValue ?? undefined,
+        tolerance: p.tolerance ?? undefined,
+        toleranceType: p.toleranceType ?? undefined,
+        displayOrder: p.displayOrder,
+        isEnabled: p.isEnabled,
+        isDependentOnElongation: p.isDependentOnElongation ?? false,
+      }));
+    }
+    return batch?.specification?.parameters ?? [];
+  }, [batch]);
+
+  // Initial inspection: prefill from the saved specification draft (if any).
+  // Until a specification is saved, all rows start disabled.
   useEffect(() => {
-    if (!initializedRef.current) return;
-    if (!isRetest && batch?.specification?.parameters && formParameters.length === 0) {
-      setFormParameters(
-        batch.specification.parameters.map((p) => ({
-          specificationParameterId: p.id,
+    if (!batch || isRetest) return;
+
+    const draftParams = batch.draftInspection?.parameters ?? [];
+    setFormParameters(
+      specificationParameters.map((p) => {
+        const draft = draftParams.find(
+          (d) => d.batchSpecificationParameterId === p.id
+        );
+        return {
+          batchSpecificationParameterId: p.id,
+          testMethod: draft?.testMethod ?? p.testMethod ?? undefined,
+          unit: draft?.unit ?? p.unit ?? undefined,
+          specificationText: draft?.specificationText ?? undefined,
+          isEnabled: draft?.isEnabled ?? false,
           actualValue: undefined,
           result: undefined,
-          isEnabled: false,
-        }))
-      );
-    }
-  }, [batch?.specification?.parameters, isRetest, formParameters.length, initializedRef.current]);
+        };
+      })
+    );
+  }, [batch, isRetest, specificationParameters]);
 
-  // Initialize form parameters from original inspection (retest mode)
-  // Only parameters that were enabled during initial inspection should be editable
+  // Retest: prefill enabled parameters from the previous inspection attempt.
   useEffect(() => {
-    if (retestInitializedRef.current || !isRetest || !retestId || formParameters.length > 0) return;
+    if (!batch || !isRetest || !retestId || retestInitializedRef.current) return;
+    retestInitializedRef.current = true;
 
-    const fetchOriginalInspection = async () => {
-      retestInitializedRef.current = true;
+    const loadPreviousAttempt = async () => {
       try {
         const res = await qcApi.getInspectionById(Number(retestId));
-        const original = res.data;
-        const params = original?.parameters || [];
+        const params = res.data?.parameters ?? [];
+
+        const byId = new Map<number, (typeof params)[number]>();
+        params.forEach((p) => {
+          if (p.batchSpecificationParameterId != null) {
+            byId.set(p.batchSpecificationParameterId, p);
+          }
+        });
+        // Legacy attempts were saved before parameters were linked to the batch
+        // specification snapshot; align those rows to the snapshot by position.
+        const legacy = params.filter((p) => p.batchSpecificationParameterId == null);
+        const aligned = new Map<number, (typeof params)[number]>();
+        if (byId.size === 0 && legacy.length > 0) {
+          specificationParameters.forEach((spec, index) => {
+            if (legacy[index]) aligned.set(spec.id, legacy[index]);
+          });
+        }
+
         setFormParameters(
-          params.map((p: any) => ({
-            specificationParameterId: p.specificationParameterId,
-            actualValue:
-              p.actualValue !== undefined && p.actualValue !== null
-                ? String(p.actualValue)
-                : undefined,
-            result: p.result,
-            isEnabled: p.isEnabled ?? false,
-            testMethod: p.testMethod ?? undefined,
-            unit: p.unit ?? undefined,
-            specificationText: p.specificationText ?? undefined,
-          }))
-        );
-      } catch (err) {
-        console.warn('Failed to fetch original inspection parameters:', err);
-        // Fallback: enable all parameters if fetch fails
-        if (batch?.specification?.parameters) {
-          setFormParameters(
-            batch.specification.parameters.map((p) => ({
-              specificationParameterId: p.id,
+          specificationParameters.map((spec) => {
+            const prev = byId.get(spec.id) ?? aligned.get(spec.id);
+            return {
+              batchSpecificationParameterId: spec.id,
+              isEnabled: prev?.isEnabled ?? false,
+              testMethod: prev?.testMethod ?? spec.testMethod ?? undefined,
+              unit: prev?.unit ?? spec.unit ?? undefined,
+              specificationText: prev?.specificationText ?? undefined,
               actualValue: undefined,
               result: undefined,
-              isEnabled: true,
-              testMethod: p.testMethod ?? undefined,
-              unit: p.unit ?? undefined,
-              specificationText: undefined,
-            }))
-          );
-        }
+            };
+          })
+        );
+      } catch (err) {
+        console.warn('Failed to fetch previous inspection parameters:', err);
+        // Fallback: enable every parameter from the batch specification
+        setFormParameters(
+          specificationParameters.map((p) => ({
+            batchSpecificationParameterId: p.id,
+            isEnabled: true,
+            testMethod: p.testMethod ?? undefined,
+            unit: p.unit ?? undefined,
+            actualValue: undefined,
+            result: undefined,
+          }))
+        );
       }
     };
 
-    fetchOriginalInspection();
-  }, [isRetest, retestId, batch?.specification?.parameters, formParameters.length, retestInitializedRef.current, qcApi]);
+    loadPreviousAttempt();
+  }, [batch, isRetest, retestId, specificationParameters]);
 
   const handleBack = useCallback(() => {
     router.push('/qc');
@@ -272,6 +283,23 @@ export default function QcInspectionWorkspace() {
     setRetestAuditData(data);
   }, []);
 
+  const uploadFilesForInspection = useCallback(
+    async (filesMap: Record<number, File>): Promise<Record<number, QcUploadedFileMeta>> => {
+      const entries = Object.entries(filesMap);
+      if (entries.length === 0) return {};
+
+      const uploaded: Record<number, QcUploadedFileMeta> = {};
+      for (const [paramIdStr, file] of entries) {
+        const formData = new FormData();
+        formData.append('file', file);
+        const res = await qcApi.uploadFile(formData);
+        uploaded[Number(paramIdStr)] = res.data;
+      }
+      return uploaded;
+    },
+    []
+  );
+
   const handleSaveInspection = useCallback(
     async (
       parameters: QcInspectionParameterInputDto[],
@@ -280,9 +308,17 @@ export default function QcInspectionWorkspace() {
       if (!batch) return;
 
       // During retest, audit details are mandatory
-      if (isRetest && retestAuditData) {
-        const { dateTime, stage, deviation, reason, actionTaken, approvedBy } = retestAuditData;
-        if (!dateTime || !stage || !deviation || !reason || !actionTaken || !approvedBy) {
+      if (isRetest) {
+        const d = retestAuditData;
+        if (
+          !d ||
+          !d.dateTime ||
+          !d.stage ||
+          !d.deviation ||
+          !d.reason ||
+          !d.actionTaken ||
+          !d.approvedBy
+        ) {
           toast({
             title: 'Missing Retest Audit Details',
             description: 'All retest audit fields are mandatory before saving.',
@@ -292,21 +328,58 @@ export default function QcInspectionWorkspace() {
         }
       }
 
-      // Always open QC Label Information dialog first, then save inspection
-      setPendingRetestData({ parameters, filesMap });
-      setLabelInfo({
+      let uploadedFiles: Record<number, QcUploadedFileMeta> = {};
+      if (Object.keys(filesMap).length > 0) {
+        setUploading(true);
+        try {
+          uploadedFiles = await uploadFilesForInspection(filesMap);
+        } catch (err: any) {
+          toast({
+            title: 'Unable to upload attachment',
+            description: err.response?.data?.message || 'File upload failed. Please retry.',
+            variant: 'destructive',
+          });
+          return;
+        } finally {
+          setUploading(false);
+        }
+      }
+
+      const payload: InspectionPayload = {
         finalBatchId: batch.finalBatchId,
-        qcInspectionId: undefined,
-        customerName: '',
-        partName: '',
-        partNumber: '',
-        expiryDate: '',
-        compoundName: '',
-        qcStatus: 'PASS',
-      });
-      setLabelInfoDialog(true);
+        parameters: parameters.map((p) => {
+          const file = uploadedFiles[p.batchSpecificationParameterId];
+          return file ? { ...p, files: [file] } : p;
+        }),
+        inspectionId: isRetest && retestId ? Number(retestId) : undefined,
+        correctiveAction:
+          isRetest && retestAuditData ? { ...retestAuditData } : undefined,
+      };
+
+      createInspectionRef.current.mutate(payload);
     },
-    [batch, retestId, isRetest, retestAuditData, qcApi]
+    [batch, isRetest, retestId, retestAuditData, uploadFilesForInspection]
+  );
+
+  const handleSaveSpecification = useCallback(
+    (parameters: QcInspectionParameterInputDto[]) => {
+      if (!batch) return;
+
+      saveSpecificationMutation.mutate({
+        finalBatchId: batch.finalBatchId,
+        parameters: parameters.map((p) => ({
+          batchSpecificationParameterId: p.batchSpecificationParameterId,
+          testMethod: p.testMethod,
+          unit: p.unit,
+          targetValue: p.targetValue ?? null,
+          tolerance: p.tolerance ?? null,
+          toleranceType: p.toleranceType ?? null,
+          specificationText: p.specificationText ?? null,
+          isEnabled: p.isEnabled,
+        })),
+      });
+    },
+    [batch, saveSpecificationMutation]
   );
 
   const handleSaveLabelInfo = useCallback(() => {
@@ -322,8 +395,8 @@ export default function QcInspectionWorkspace() {
       return;
     }
 
-    saveLabelInfoRef.current.mutate(labelInfo);
-  }, [labelInfo, batch]);
+    saveLabelInfoMutation.mutate(labelInfo);
+  }, [labelInfo, batch, saveLabelInfoMutation]);
 
   if (loading && !batch) {
     return (
@@ -345,6 +418,12 @@ export default function QcInspectionWorkspace() {
     );
   }
 
+  const mode: 'inspection' | 'specification' =
+    isRetest || batch.draftInspection ? 'inspection' : 'specification';
+  const lockSelection = isRetest || Boolean(batch.draftInspection);
+  const isSubmitting =
+    createInspection.isPending || saveSpecificationMutation.isPending || uploading;
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between px-6 py-5">
@@ -353,7 +432,11 @@ export default function QcInspectionWorkspace() {
             QC Inspection Workspace
           </h1>
           <p className="text-gray-600 mt-1">
-            {isRetest ? 'Retest Mode' : 'Initial Inspection'}
+            {isRetest
+              ? 'Retest Mode'
+              : mode === 'specification'
+                ? 'Initial Inspection — Define Specification'
+                : 'Initial Inspection — Complete Inspection'}
           </p>
         </div>
         <Button
@@ -377,6 +460,11 @@ export default function QcInspectionWorkspace() {
           {isRetest && retestId && (
             <span className="rounded-full bg-amber-100 px-3 py-0.5 text-xs font-semibold text-amber-800 border border-amber-200">
               Retest Mode (Inspection #{retestId})
+            </span>
+          )}
+          {!isRetest && mode === 'inspection' && (
+            <span className="rounded-full bg-emerald-100 px-3 py-0.5 text-xs font-semibold text-emerald-800 border border-emerald-200">
+              Specification saved — enter results
             </span>
           )}
         </div>
@@ -412,25 +500,34 @@ export default function QcInspectionWorkspace() {
       <Card className="border border-gray-200 p-6 bg-white shadow-sm">
         <QcInspectionTable
           ref={qcTableRef}
-          specificationParameters={batch.specification?.parameters || []}
+          specificationParameters={specificationParameters}
           initialParameters={formParameters}
           isRetest={isRetest}
           retestInspectionId={retestId ? Number(retestId) : null}
-          isSubmitting={createInspection.isPending}
-          onSave={handleSaveInspection}
-          onReset={() => {
-            setFormParameters([]);
-          }}
+          isSubmitting={isSubmitting}
+          mode={mode}
+          lockSelection={lockSelection}
+          onSave={mode === 'specification' ? handleSaveSpecification : handleSaveInspection}
+          onReset={
+            mode === 'specification'
+              ? () => {
+                  setFormParameters([]);
+                }
+              : undefined
+          }
           showSaveButton={!isRetest}
         />
 
         {/* Retest Audit Details Table - shown only during retest */}
         {isRetest && (
-          <RetestAuditTable
-            isRequired
-            onDataChange={handleRetestAuditDataChange}
-            onIsCompleteChange={setRetestAuditComplete}
-          />
+          <div className="mt-4">
+            <RetestAuditTable
+              isRequired
+              previousAudits={batch.previousAudits ?? []}
+              onDataChange={handleRetestAuditDataChange}
+              onIsCompleteChange={setRetestAuditComplete}
+            />
+          </div>
         )}
 
         {isRetest && retestAuditComplete && (
@@ -443,10 +540,10 @@ export default function QcInspectionWorkspace() {
                   handleSaveInspection(formData.parameters, formData.filesMap);
                 }
               }}
-              disabled={createInspection.isPending}
+              disabled={isSubmitting}
               className="bg-blue-600 hover:bg-blue-700 text-white font-medium px-6 py-2 shadow-sm gap-2"
             >
-              {createInspection.isPending ? (
+              {isSubmitting ? (
                 <span>Saving retest...</span>
               ) : (
                 <>
@@ -459,7 +556,13 @@ export default function QcInspectionWorkspace() {
         )}
       </Card>
 
-      <Dialog open={labelInfoDialog} onOpenChange={setLabelInfoDialog}>
+      <Dialog
+        open={labelInfoDialog}
+        onOpenChange={(open) => {
+          setLabelInfoDialog(open);
+          if (!open) router.push('/qc');
+        }}
+      >
         <DialogContent className="max-w-lg p-6 bg-white">
           <DialogHeader>
             <DialogTitle>QC Label Information</DialogTitle>
@@ -520,14 +623,14 @@ export default function QcInspectionWorkspace() {
             <div className="space-y-2">
               <Label className="text-sm font-medium text-gray-700">Compound Name *</Label>
               <Input
-                  value={labelInfo?.compoundName ?? ''}
-                  onChange={(e) =>
-                    setLabelInfo({ ...labelInfo!, compoundName: e.target.value })
-                  }
-                  placeholder="Enter compound name"
-                  className="bg-white"
-                />
-              </div>
+                value={labelInfo?.compoundName ?? ''}
+                onChange={(e) =>
+                  setLabelInfo({ ...labelInfo!, compoundName: e.target.value })
+                }
+                placeholder="Enter compound name"
+                className="bg-white"
+              />
+            </div>
             <div className="text-xs text-gray-500 mt-2">
               Batch Number, Mixing Date/Shift, and QC Status are automatically fetched from the database.
             </div>
@@ -535,7 +638,10 @@ export default function QcInspectionWorkspace() {
 
           <DialogFooter>
             <Button
-              onClick={() => setLabelInfoDialog(false)}
+              onClick={() => {
+                setLabelInfoDialog(false);
+                router.push('/qc');
+              }}
               variant="outline"
             >
               Cancel

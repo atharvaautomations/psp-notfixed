@@ -184,7 +184,7 @@ export class NotificationService {
     });
   }
 
-  async findRecent(userId?: number, limit: number = 4) {
+  async findRecent(userId?: number, limit = 4) {
     const where: any = {
       isRead: false,
     };

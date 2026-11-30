@@ -8,7 +8,6 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { ExecutionDetail } from '../types/execution';
 import { useExecutionDetail } from '../hooks/useExecution';
 import { format } from 'date-fns';
 

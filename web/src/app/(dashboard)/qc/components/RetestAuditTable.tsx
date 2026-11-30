@@ -13,8 +13,20 @@ export interface RetestAuditData {
   approvedBy: string;
 }
 
+export interface PreviousRetestAudit {
+  id: number;
+  dateTime: string;
+  stage: string;
+  deviation: string;
+  reason: string;
+  actionTaken: string;
+  approvedBy: string;
+  attemptNumber?: number;
+}
+
 interface RetestAuditTableProps {
   initialData?: Partial<RetestAuditData>;
+  previousAudits?: PreviousRetestAudit[];
   isRequired?: boolean;
   onDataChange?: (data: RetestAuditData) => void;
   onIsCompleteChange?: (isComplete: boolean) => void;
@@ -22,6 +34,7 @@ interface RetestAuditTableProps {
 
 export function RetestAuditTable({
   initialData = {},
+  previousAudits = [],
   isRequired = false,
   onDataChange,
   onIsCompleteChange,
@@ -84,6 +97,22 @@ export function RetestAuditTable({
               </tr>
             </thead>
             <tbody>
+              {previousAudits.map((audit) => (
+                <tr
+                  key={audit.id}
+                  className="bg-amber-50/70 text-gray-700 border-b border-amber-200"
+                  title="Previous retest record (read-only)"
+                >
+                  <td className="px-4 py-3 text-xs font-mono text-gray-600">
+                    {new Date(audit.dateTime).toLocaleString()}
+                  </td>
+                  <td className="px-4 py-3 text-xs font-medium">{audit.stage}</td>
+                  <td className="px-4 py-3 text-xs">{audit.deviation}</td>
+                  <td className="px-4 py-3 text-xs">{audit.reason}</td>
+                  <td className="px-4 py-3 text-xs">{audit.actionTaken}</td>
+                  <td className="px-4 py-3 text-xs font-medium">{audit.approvedBy}</td>
+                </tr>
+              ))}
               <tr className="bg-white">
                 <td className="px-4 py-3">
                   <div className="space-y-2">

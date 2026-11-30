@@ -509,6 +509,7 @@ model FinalBatch {
 
   qcInspections QcInspection[]
   labelInfo     QcLabelInfo[]
+  qcBatchSpecification QcBatchSpecification?
 
   @@index([recipeId])
 }
@@ -527,6 +528,7 @@ model QcSpecification {
 
   qcInspections QcInspection[]
   parameters QcSpecificationParameter[]
+  batchSpecifications QcBatchSpecification[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -540,6 +542,13 @@ model QcInspection {
 
   qcSpecificationId     Int
   qcSpecification       QcSpecification @relation(fields: [qcSpecificationId], references: [id])
+  // Legacy inspections were recorded before the batch specification snapshot existed.
+  batchSpecificationId  Int?
+  batchSpecification    QcBatchSpecification? @relation(fields: [batchSpecificationId], references: [id])
+  attemptNumber         Int   @default(1)
+  parentInspectionId    Int?
+  parentInspection      QcInspection? @relation("RetestAttempts", fields: [parentInspectionId], references: [id])
+  childAttempts         QcInspection[] @relation("RetestAttempts")
   hardnessTarget        Float?
   tensileTarget         Float?
   elongationTarget      Float?
@@ -552,7 +561,8 @@ model QcInspection {
   specificGravityActual Float?
   compressionSetActual  Float?
 
-  status QcStatus
+  status  QcStatus
+  isDraft Boolean @default(false)
 
   remarks String?
 
@@ -573,7 +583,9 @@ model QcInspection {
 
   @@index([finalBatchId])
   @@index([qcSpecificationId])
+  @@index([batchSpecificationId])
   @@index([inspectedById])
+  @@index([parentInspectionId])
 }
 
 model QcSpecificationParameter {
@@ -588,13 +600,15 @@ model QcSpecificationParameter {
   targetValue Float?
   tolerance Float?
   toleranceType String? // "PERCENTAGE" or "ABSOLUTE"
+  minValue Float?
+  maxValue Float?
   displayOrder Int @default(0)
   isEnabled Boolean @default(true)
 
   // Dependency: these 4 parameters are enabled when elongation is enabled
   isDependentOnElongation Boolean @default(false)
 
-  inspections QcInspectionParameter[]
+  batchSpecificationParameters QcBatchSpecificationParameter[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -603,14 +617,53 @@ model QcSpecificationParameter {
   @@index([displayOrder])
 }
 
+model QcBatchSpecification {
+  id                 Int   @id @default(autoincrement())
+  finalBatchId       Int   @unique
+  finalBatch         FinalBatch @relation(fields: [finalBatchId], references: [id], onDelete: Cascade)
+  specificationId    Int
+  specification      QcSpecification @relation(fields: [specificationId], references: [id])
+  parameters         QcBatchSpecificationParameter[]
+  inspections        QcInspection[]
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([finalBatchId])
+  @@index([specificationId])
+}
+
+model QcBatchSpecificationParameter {
+  id                        Int   @id @default(autoincrement())
+  batchSpecificationId      Int
+  batchSpecification        QcBatchSpecification @relation(fields: [batchSpecificationId], references: [id], onDelete: Cascade)
+  specificationParameterId  Int
+  specificationParameter    QcSpecificationParameter @relation(fields: [specificationParameterId], references: [id])
+  name                      String
+  testMethod                String?
+  unit                      String?
+  targetValue               Float?
+  tolerance                 Float?
+  toleranceType             String?
+  minValue                  Float?
+  maxValue                  Float?
+  displayOrder              Int   @default(0)
+  isEnabled                 Boolean @default(true)
+  inspectionParameters      QcInspectionParameter[]
+  createdAt                 DateTime @default(now())
+
+  @@index([batchSpecificationId])
+  @@index([specificationParameterId])
+}
+
 model QcInspectionParameter {
   id Int @id @default(autoincrement())
 
-  inspectionId Int
-  inspection   QcInspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  inspectionId              Int
+  inspection                QcInspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
 
-  specificationParameterId Int
-  specificationParameter   QcSpecificationParameter @relation(fields: [specificationParameterId], references: [id])
+  // Legacy rows may reference a parameter that no longer exists; keep nullable so history stays readable.
+  batchSpecificationParameterId Int?
+  batchSpecificationParameter   QcBatchSpecificationParameter? @relation(fields: [batchSpecificationParameterId], references: [id])
 
   targetValue Float?
   actualValue String?
@@ -628,7 +681,7 @@ model QcInspectionParameter {
   updatedAt DateTime @updatedAt
 
   @@index([inspectionId])
-  @@index([specificationParameterId])
+  @@index([batchSpecificationParameterId])
 }
 
 model QcInspectionFile {

@@ -1,8 +1,15 @@
 'use client';
 
-import { useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { RefreshCw, Printer, ChevronRight, FileText } from 'lucide-react';
+import {
+  RefreshCw,
+  Printer,
+  ChevronRight,
+  ChevronDown,
+  FileText,
+  Play,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Table,
@@ -26,9 +33,29 @@ import { qcApi, type QcInspectionHistoryItem } from '../services/qc.api';
 interface Props {
   className?: string;
   onRetest?: (item: QcInspectionHistoryItem) => void;
+  onCompleteInspection?: (qrId: string) => void;
 }
 
-function statusBadge(status?: string) {
+interface AttemptGroup {
+  key: string;
+  finalBatch: QcInspectionHistoryItem['finalBatch'];
+  attempts: QcInspectionHistoryItem[];
+  draft?: QcInspectionHistoryItem;
+  latest?: QcInspectionHistoryItem;
+}
+
+const resultOf = (item?: QcInspectionHistoryItem) =>
+  item ? item.overallResult ?? item.status : undefined;
+
+const isFailed = (item?: QcInspectionHistoryItem) => {
+  const r = resultOf(item);
+  return r === 'FAIL' || r === 'RETEST';
+};
+
+function statusBadge(status?: string, isDraft?: boolean) {
+  if (isDraft) {
+    return 'bg-amber-100 text-amber-800 border border-amber-200';
+  }
   switch (status) {
     case 'PASS':
       return 'bg-green-100 text-green-800 border border-green-200';
@@ -41,13 +68,33 @@ function statusBadge(status?: string) {
   }
 }
 
-export default function QcHistoryTable({ className = '', onRetest }: Props) {
+function attemptLabel(item: QcInspectionHistoryItem, position?: number) {
+  if (typeof position === 'number') {
+    return position <= 0 ? 'Initial' : `Retest ${position}`;
+  }
+  const attempt = item.attemptNumber ?? 1;
+  return attempt <= 1 ? 'Initial' : `Retest ${attempt - 1}`;
+}
+
+export default function QcHistoryTable({
+  className = '',
+  onRetest,
+  onCompleteInspection,
+}: Props) {
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const pageSizeOptions = [10, 25, 50];
-  const [selectedInspection, setSelectedInspection] = useState<QcInspectionHistoryItem | null>(null);
+  const [selectedInspection, setSelectedInspection] =
+    useState<QcInspectionHistoryItem | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+
+  const { data: retestLimitData } = useQuery({
+    queryKey: ['qc-retest-limit'],
+    queryFn: async () => (await qcApi.getRetestLimit()).data,
+  });
+  const retestLimit = retestLimitData?.limit ?? 1;
 
   const { data: inspections = [], isLoading } = useQuery({
     queryKey: ['qc-inspections'],
@@ -60,7 +107,7 @@ export default function QcHistoryTable({ className = '', onRetest }: Props) {
         qrId: item.finalBatch.qrId,
         recipeCode: item.finalBatch.recipe.recipeCode,
         batchNumber: item.finalBatch.executionBatch.batchNumber,
-        qcResult: item.status as 'PASS' | 'FAIL',
+        qcResult: resultOf(item) === 'PASS' ? 'PASS' : 'FAIL',
       }),
     onSuccess: () => {
       toast({ title: 'QC label printed successfully' });
@@ -75,6 +122,59 @@ export default function QcHistoryTable({ className = '', onRetest }: Props) {
     },
   });
 
+  const groups = useMemo<AttemptGroup[]>(() => {
+    const map = new Map<string, AttemptGroup>();
+
+    for (const item of inspections) {
+      const key = String(item.finalBatch.id ?? item.finalBatch.qrId);
+      let group = map.get(key);
+      if (!group) {
+        group = {
+          key,
+          finalBatch: item.finalBatch,
+          attempts: [],
+        };
+        map.set(key, group);
+      }
+      if (item.isDraft) {
+        if (!group.draft) {
+          group.draft = item;
+        }
+      } else {
+        group.attempts.push(item);
+      }
+    }
+
+    return Array.from(map.values())
+      .map((group) => {
+        group.attempts.sort((a, b) => {
+          const na = a.attemptNumber ?? 1;
+          const nb = b.attemptNumber ?? 1;
+          if (na !== nb) return na - nb;
+          const ta = a.testedAt ? new Date(a.testedAt).getTime() : 0;
+          const tb = b.testedAt ? new Date(b.testedAt).getTime() : 0;
+          if (ta !== tb) return ta - tb;
+          return a.id - b.id;
+        });
+        group.latest = group.attempts[group.attempts.length - 1];
+        return group;
+      })
+      .sort((a, b) => {
+        const ta = new Date(
+          a.latest?.testedAt ?? a.draft?.testedAt ?? 0
+        ).getTime();
+        const tb = new Date(
+          b.latest?.testedAt ?? b.draft?.testedAt ?? 0
+        ).getTime();
+        return tb - ta;
+      });
+  }, [inspections]);
+
+  const openDetail = (item: QcInspectionHistoryItem) => {
+    setSelectedInspection(item);
+    setDialogOpen(true);
+  };
+
   if (isLoading) {
     return (
       <div className="rounded-xl border border-gray-200 bg-white p-8 text-center text-sm text-gray-500">
@@ -83,7 +183,7 @@ export default function QcHistoryTable({ className = '', onRetest }: Props) {
     );
   }
 
-  if (!inspections.length) {
+  if (!groups.length) {
     return (
       <div className="rounded-xl border border-gray-200 bg-white p-8 text-center text-sm text-gray-500">
         No QC inspection history found.
@@ -91,11 +191,8 @@ export default function QcHistoryTable({ className = '', onRetest }: Props) {
     );
   }
 
-  const totalPages = Math.ceil(inspections.length / pageSize);
-  const visibleData = inspections.slice(
-    (page - 1) * pageSize,
-    page * pageSize
-  );
+  const totalPages = Math.ceil(groups.length / pageSize);
+  const visibleGroups = groups.slice((page - 1) * pageSize, page * pageSize);
 
   return (
     <div className={className}>
@@ -103,118 +200,221 @@ export default function QcHistoryTable({ className = '', onRetest }: Props) {
         <Table>
           <TableHeader>
             <tr className="border-b border-gray-200 bg-gray-50/70 text-slate-700">
-              <TableHead className="w-16 font-semibold cursor-pointer">ID</TableHead>
-              <TableHead className="font-semibold cursor-pointer">Final Batch QR ID</TableHead>
-              <TableHead className="font-semibold cursor-pointer">Batch No.</TableHead>
-              <TableHead className="font-semibold cursor-pointer">Execution</TableHead>
-              <TableHead className="font-semibold cursor-pointer">Recipe</TableHead>
-              <TableHead className="font-semibold cursor-pointer">QC Result</TableHead>
+              <TableHead className="w-10" />
+              <TableHead className="w-16 font-semibold">ID</TableHead>
+              <TableHead className="font-semibold">Final Batch QR ID</TableHead>
+              <TableHead className="font-semibold">Batch No.</TableHead>
+              <TableHead className="font-semibold">Execution</TableHead>
+              <TableHead className="font-semibold">Recipe</TableHead>
+              <TableHead className="font-semibold">Attempts</TableHead>
+              <TableHead className="font-semibold">Result</TableHead>
               <TableHead className="text-right font-semibold">Actions</TableHead>
             </tr>
           </TableHeader>
           <TableBody>
-            {visibleData.map((item) => {
-              const isRetested = Boolean(item.remarks?.includes('[RETESTED]'));
-              const isFailed = item.status === 'FAIL' || item.status === 'RETEST';
-              const canRetest = isFailed && !isRetested;
-              const isFinalPassOrFail = item.status === 'PASS' || (item.status === 'FAIL' && isRetested);
+            {visibleGroups.map((group) => {
+              const display = group.latest ?? group.draft;
+              const retestsUsed = Math.max(group.attempts.length - 1, 0);
+              const pending = !group.latest && Boolean(group.draft);
+              const canRetest =
+                Boolean(group.latest) &&
+                isFailed(group.latest) &&
+                retestsUsed < retestLimit;
+              const finalFailed =
+                Boolean(group.latest) &&
+                isFailed(group.latest) &&
+                retestsUsed >= retestLimit;
+              const passed = resultOf(group.latest) === 'PASS';
+              const canExpand = group.attempts.length > 1;
+              const isExpanded = Boolean(expanded[group.key]);
 
               return (
-                <TableRow
-                  key={item.id}
-                  className="hover:bg-gray-50/50 cursor-pointer transition-colors"
-                  onClick={() => {
-                    setSelectedInspection(item);
-                    setDialogOpen(true);
-                  }}
-                >
-                  <TableCell className="font-mono text-xs text-gray-600">
-                    #{item.id}
-                  </TableCell>
-                  <TableCell className="font-mono text-xs font-medium text-gray-800">
-                    {item.finalBatch.qrId}
-                  </TableCell>
-                  <TableCell className="text-sm text-gray-700">
-                    {item.finalBatch.executionBatch.batchNumber}
-                  </TableCell>
-                  <TableCell className="text-xs text-gray-600">
-                    {item.finalBatch.executionBatch.execution.executionCode}
-                  </TableCell>
-                  <TableCell className="text-xs font-medium text-gray-800">
-                    {item.finalBatch.recipe.recipeCode}
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex flex-col gap-1 items-start">
-                      <span
-                        className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${statusBadge(item.status)}`}
-                      >
-                        {item.status}
-                      </span>
-                      {isRetested && (
-                        <span className="text-[10px] text-gray-500 font-medium">
-                          (Retested)
-                        </span>
-                      )}
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <div className="flex items-center justify-end gap-2">
-                      {canRetest && onRetest && (
-                        <Button
-                          size="sm"
-                          variant="outline"
+                <Fragment key={group.key}>
+                  <TableRow
+                    className="hover:bg-gray-50/50 cursor-pointer transition-colors"
+                    onClick={() => display && openDetail(display)}
+                  >
+                    <TableCell className="px-2">
+                      {canExpand ? (
+                        <button
+                          type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onRetest(item);
+                            setExpanded((prev) => ({
+                              ...prev,
+                              [group.key]: !prev[group.key],
+                            }));
                           }}
-                          className="border-amber-400 bg-amber-50 text-amber-800 hover:bg-amber-100 hover:text-amber-900 font-medium text-xs h-8 gap-1.5 shadow-sm"
-                          title="Retest this batch (allowed 1 time only)"
+                          className="rounded p-1 text-gray-500 hover:bg-gray-100"
+                          title={isExpanded ? 'Hide attempts' : 'Show attempts'}
                         >
-                          <RefreshCw className="h-3.5 w-3.5 text-amber-600" />
-                          <span>Retest</span>
-                        </Button>
-                      )}
-
-                      {isFailed && isRetested && (
-                        <span className="text-[11px] text-red-600 bg-red-50 border border-red-200 px-2 py-1 rounded font-medium">
-                          Final Failed
+                          {isExpanded ? (
+                            <ChevronDown className="h-4 w-4" />
+                          ) : (
+                            <ChevronRight className="h-4 w-4" />
+                          )}
+                        </button>
+                      ) : null}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs text-gray-600">
+                      #{display?.id}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs font-medium text-gray-800">
+                      {group.finalBatch.qrId}
+                    </TableCell>
+                    <TableCell className="text-sm text-gray-700">
+                      {group.finalBatch.executionBatch.batchNumber}
+                    </TableCell>
+                    <TableCell className="text-xs text-gray-600">
+                      {group.finalBatch.executionBatch.execution.executionCode}
+                    </TableCell>
+                    <TableCell className="text-xs font-medium text-gray-800">
+                      {group.finalBatch.recipe.recipeCode}
+                    </TableCell>
+                    <TableCell className="text-xs text-gray-600">
+                      {group.attempts.length > 0
+                        ? `${group.attempts.length} (${retestsUsed} retest${
+                            retestsUsed === 1 ? '' : 's'
+                          })`
+                        : '0'}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-col gap-1 items-start">
+                        <span
+                          className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${statusBadge(
+                            resultOf(display),
+                            display?.isDraft
+                          )}`}
+                        >
+                          {display?.isDraft ? 'DRAFT' : resultOf(display) || '–'}
                         </span>
-                      )}
+                        {pending && (
+                          <span className="text-[10px] text-amber-700 font-medium">
+                            Specification saved
+                          </span>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div className="flex items-center justify-end gap-2">
+                        {pending && onCompleteInspection && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onCompleteInspection(group.finalBatch.qrId);
+                            }}
+                            className="border-blue-400 bg-blue-50 text-blue-800 hover:bg-blue-100 hover:text-blue-900 font-medium text-xs h-8 gap-1.5 shadow-sm"
+                            title="Complete inspection for this batch"
+                          >
+                            <Play className="h-3.5 w-3.5 text-blue-600" />
+                            <span>Complete inspection</span>
+                          </Button>
+                        )}
 
-                      {isFinalPassOrFail && (
-                        <>
+                        {canRetest && onRetest && group.latest && (
                           <Button
                             size="sm"
                             variant="outline"
                             onClick={(e) => {
                               e.stopPropagation();
-                              printMutation.mutate(item);
+                              onRetest(group.latest!);
                             }}
-                            disabled={printMutation.isPending}
-                            className="text-xs h-8 gap-1 border-gray-200 text-gray-700 hover:bg-gray-100"
-                            title="Print QC Label"
+                            className="border-amber-400 bg-amber-50 text-amber-800 hover:bg-amber-100 hover:text-amber-900 font-medium text-xs h-8 gap-1.5 shadow-sm"
+                            title={`Retest this batch (${retestsUsed}/${retestLimit} used)`}
                           >
-                            <Printer className="h-3.5 w-3.5 text-gray-500" />
-                            <span>Print QR</span>
+                            <RefreshCw className="h-3.5 w-3.5 text-amber-600" />
+                            <span>
+                              Retest ({retestsUsed}/{retestLimit})
+                            </span>
                           </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              window.location.href = `/batch-disposition?qrId=${encodeURIComponent(item.finalBatch.qrId)}`;
-                            }}
-                            className="text-xs h-8 gap-1 border-gray-200 text-gray-700 hover:bg-gray-100"
-                            title="Batch Disposition"
+                        )}
+
+                        {finalFailed && (
+                          <span className="text-[11px] text-red-600 bg-red-50 border border-red-200 px-2 py-1 rounded font-medium">
+                            Final Failed
+                          </span>
+                        )}
+
+                        {(passed || finalFailed) && (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (display) printMutation.mutate(display);
+                              }}
+                              disabled={printMutation.isPending}
+                              className="text-xs h-8 gap-1 border-gray-200 text-gray-700 hover:bg-gray-100"
+                              title="Print QC Label"
+                            >
+                              <Printer className="h-3.5 w-3.5 text-gray-500" />
+                              <span>Print QR</span>
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                window.location.href = `/batch-disposition?qrId=${encodeURIComponent(
+                                  group.finalBatch.qrId
+                                )}`;
+                              }}
+                              className="text-xs h-8 gap-1 border-gray-200 text-gray-700 hover:bg-gray-100"
+                              title="Batch Disposition"
+                            >
+                              <FileText className="h-3.5 w-3.5 text-gray-500" />
+                              <span>Batch Disposition</span>
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+
+                  {isExpanded &&
+                    group.attempts.map((attempt, attemptIndex) => (
+                      <TableRow
+                        key={`${group.key}-${attempt.id}`}
+                        className="bg-slate-50/60 hover:bg-slate-100/70 cursor-pointer"
+                        onClick={() => openDetail(attempt)}
+                      >
+                        <TableCell />
+                        <TableCell className="font-mono text-xs text-gray-500">
+                          #{attempt.id}
+                        </TableCell>
+                        <TableCell colSpan={3} className="text-xs text-gray-600">
+                          <span className="inline-flex items-center gap-2">
+                            <ChevronRight className="h-3.5 w-3.5 text-gray-400" />
+                            {attemptLabel(attempt, attemptIndex)}
+                            <span className="text-gray-400">
+                              {attempt.testedAt
+                                ? new Date(attempt.testedAt).toLocaleString()
+                                : ''}
+                            </span>
+                          </span>
+                        </TableCell>
+                        <TableCell className="text-xs text-gray-500">
+                          {group.finalBatch.recipe.recipeCode}
+                        </TableCell>
+                        <TableCell />
+                        <TableCell>
+                          <span
+                            className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${statusBadge(
+                              resultOf(attempt)
+                            )}`}
                           >
-                            <FileText className="h-3.5 w-3.5 text-gray-500" />
-                            <span>Batch Disposition</span>
-                          </Button>
-                        </>
-                      )}
-                    </div>
-                  </TableCell>
-                </TableRow>
+                            {resultOf(attempt) || '–'}
+                          </span>
+                        </TableCell>
+                        <TableCell className="text-right text-xs text-gray-500">
+                          View details
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                </Fragment>
               );
             })}
           </TableBody>
@@ -225,14 +425,11 @@ export default function QcHistoryTable({ className = '', onRetest }: Props) {
         <div className="mt-4 flex items-center justify-between gap-2">
           <div className="text-sm text-gray-600">
             Showing{' '}
+            <span className="font-medium">{(page - 1) * pageSize + 1}</span> to{' '}
             <span className="font-medium">
-              {(page - 1) * pageSize + 1}
+              {Math.min(page * pageSize, groups.length)}
             </span>{' '}
-            to{' '}
-            <span className="font-medium">
-              {Math.min(page * pageSize, inspections.length)}
-            </span>{' '}
-            of <span className="font-medium">{inspections.length}</span> records
+            of <span className="font-medium">{groups.length}</span> batches
           </div>
 
           <div className="flex items-center gap-1">
@@ -299,15 +496,15 @@ export default function QcHistoryTable({ className = '', onRetest }: Props) {
               </div>
               <div className="flex items-center gap-2">
                 <span
-                  className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${statusBadge(selectedInspection?.status)}`}
+                  className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${statusBadge(
+                    resultOf(selectedInspection ?? undefined),
+                    selectedInspection?.isDraft
+                  )}`}
                 >
-                  {selectedInspection?.status}
+                  {selectedInspection?.isDraft
+                    ? 'DRAFT'
+                    : resultOf(selectedInspection ?? undefined)}
                 </span>
-                {Boolean(selectedInspection?.remarks?.includes('[RETESTED]')) && (
-                  <span className="text-[10px] text-gray-500 font-medium">
-                    Retested
-                  </span>
-                )}
               </div>
             </div>
           </DialogHeader>
@@ -326,7 +523,10 @@ export default function QcHistoryTable({ className = '', onRetest }: Props) {
                   <p className="text-xs font-medium text-gray-500 uppercase tracking-tighter">
                     Final Batch QR ID
                   </p>
-                  <p className="mt-1 font-mono font-semibold text-gray-800 truncate" title={selectedInspection?.finalBatch.qrId}>
+                  <p
+                    className="mt-1 font-mono font-semibold text-gray-800 truncate"
+                    title={selectedInspection?.finalBatch.qrId}
+                  >
                     {selectedInspection?.finalBatch.qrId}
                   </p>
                 </div>
@@ -343,7 +543,10 @@ export default function QcHistoryTable({ className = '', onRetest }: Props) {
                     Execution Code
                   </p>
                   <p className="mt-1 font-mono text-gray-800">
-                    {selectedInspection?.finalBatch.executionBatch.execution.executionCode}
+                    {
+                      selectedInspection?.finalBatch.executionBatch.execution
+                        .executionCode
+                    }
                   </p>
                 </div>
                 <div className="rounded-lg border border-gray-100 bg-gray-50 p-3">
@@ -387,15 +590,19 @@ export default function QcHistoryTable({ className = '', onRetest }: Props) {
                     Inspection Date & Time
                   </p>
                   <p className="mt-1 font-semibold text-gray-800">
-                    {new Date(selectedInspection?.testedAt || Date.now()).toLocaleString()}
+                    {new Date(
+                      selectedInspection?.testedAt || Date.now()
+                    ).toLocaleString()}
                   </p>
                 </div>
                 <div className="rounded-lg border border-gray-100 bg-gray-50 p-3">
                   <p className="text-xs font-medium text-gray-500 uppercase tracking-tighter">
                     Overall QC Result
                   </p>
-                  <p className="mt-1 inline-flex items-center rounded-full px-3 py-1 text-xs font-medium border border-transparent text-white bg-green-600 shadow-sm">
-                    {selectedInspection?.status}
+                  <p className="mt-1 font-semibold text-gray-800">
+                    {selectedInspection?.isDraft
+                      ? 'Pending completion'
+                      : resultOf(selectedInspection ?? undefined)}
                   </p>
                 </div>
                 <div className="rounded-lg border border-gray-100 bg-gray-50 p-3">
@@ -403,7 +610,7 @@ export default function QcHistoryTable({ className = '', onRetest }: Props) {
                     Inspection Type
                   </p>
                   <p className="mt-1 font-semibold text-gray-800">
-                    {selectedInspection?.remarks?.includes('[RETESTED]') ? 'Retest' : 'Initial'}
+                    {selectedInspection ? attemptLabel(selectedInspection) : '—'}
                   </p>
                 </div>
               </div>
@@ -419,135 +626,199 @@ export default function QcHistoryTable({ className = '', onRetest }: Props) {
                   </h3>
                 </div>
                 <span className="text-xs font-medium text-gray-500">
-                  {(selectedInspection?.parameters as any[] ?? []).filter((p: any) => p.isEnabled !== false).length} parameter(s) tested
+                  {(selectedInspection?.parameters ?? []).filter(
+                    (p: any) => p.isEnabled !== false
+                  ).length}{' '}
+                  parameter(s) tested
                 </span>
               </div>
-              {selectedInspection?.parameters && selectedInspection.parameters.length > 0 ? (
+              {selectedInspection?.parameters &&
+              selectedInspection.parameters.length > 0 ? (
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="border-b border-gray-200 bg-gray-50/70 text-slate-700">
-                        <th className="px-4 py-3 text-left font-semibold">Test Parameter</th>
-                        <th className="px-4 py-3 text-left font-semibold">Test Method</th>
-                        <th className="px-4 py-3 text-left font-semibold">Unit</th>
-                        <th className="px-4 py-3 text-left font-semibold">Specification</th>
-                        <th className="px-4 py-3 text-left font-semibold">Actual Value</th>
-                        <th className="px-4 py-3 text-left font-semibold">Result</th>
-                        <th className="px-4 py-3 text-left font-semibold">Uploaded File</th>
+                        <th className="px-4 py-3 text-left font-semibold">
+                          Test Parameter
+                        </th>
+                        <th className="px-4 py-3 text-left font-semibold">
+                          Test Method
+                        </th>
+                        <th className="px-4 py-3 text-left font-semibold">
+                          Unit
+                        </th>
+                        <th className="px-4 py-3 text-left font-semibold">
+                          Specification
+                        </th>
+                        <th className="px-4 py-3 text-left font-semibold">
+                          Actual Value
+                        </th>
+                        <th className="px-4 py-3 text-left font-semibold">
+                          Result
+                        </th>
+                        <th className="px-4 py-3 text-left font-semibold">
+                          Uploaded File
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-150">
-                      {(selectedInspection.parameters as any[])
+                      {selectedInspection.parameters
                         .filter((p: any) => p.isEnabled !== false)
-                        .map((p: any) => (
-                          <tr key={p.id} className="hover:bg-gray-50/50 transition-colors">
-                            <td className="px-4 py-3 font-medium text-gray-800">
-                              {p.specificationParameter?.name || 'N/A'}
-                            </td>
-                            <td className="px-4 py-3 font-mono text-xs text-gray-500">
-                              {p.testMethod || p.specificationParameter?.testMethod || '—'}
-                            </td>
-                            <td className="px-4 py-3 text-gray-600">
-                              {p.unit || p.specificationParameter?.unit || '—'}
-                            </td>
-                            <td className="px-4 py-3 text-gray-600">
-                              {p.specificationText !== undefined && p.specificationText !== '' ? (
-                                p.specificationText
-                              ) : p.specificationParameter?.targetValue !== undefined ? (
-                                <>
-                                  {p.specificationParameter.targetValue}
-                                  {p.specificationParameter.unit || ''}
-                                  {p.specificationParameter.tolerance !== undefined ? (
-                                    <>
-                                      {' ±'}{p.specificationParameter.tolerance}
-                                      {p.specificationParameter.toleranceType === 'PERCENTAGE' && '%'}
-                                    </>
-                                  ) : null}
-                                </>
-                              ) : (
-                                <span className="text-gray-400">—</span>
-                              )}
-                            </td>
-                            <td className="px-4 py-3 font-medium text-gray-800">
-                              {p.actualValue !== null && p.actualValue !== undefined ? (
-                                <span className="font-mono">{p.actualValue}</span>
-                              ) : (
-                                <span className="text-gray-400">—</span>
-                              )}
-                            </td>
-                            <td className="px-4 py-3">
-                              <span
-                                className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-medium border ${
-                                  p.result === 'PASS'
-                                    ? 'bg-green-100 text-green-800 border-green-200'
-                                    : p.result === 'FAIL'
-                                      ? 'bg-red-100 text-red-800 border-red-200'
-                                      : 'bg-gray-100 text-gray-600 border-gray-200'
-                                }`}
-                              >
-                                {p.result || '—'}
-                              </span>
-                            </td>
-                            <td className="px-4 py-3">
-                              {p.files && p.files.length > 0 ? (
-                                <span className="text-xs font-medium text-blue-600 truncate max-w-xs" title={p.files[0].fileName}>
-                                  {p.files[0].fileName}
+                        .map((p: any) => {
+                          const bsParam = p.batchSpecificationParameter;
+                          const target =
+                            p.targetValue ?? bsParam?.targetValue ?? null;
+                          const tolerance = bsParam?.tolerance ?? null;
+                          const unit = p.unit || bsParam?.unit || '';
+                          return (
+                            <tr
+                              key={p.id}
+                              className="hover:bg-gray-50/50 transition-colors"
+                            >
+                              <td className="px-4 py-3 font-medium text-gray-800">
+                                {bsParam?.name || 'N/A'}
+                              </td>
+                              <td className="px-4 py-3 font-mono text-xs text-gray-500">
+                                {p.testMethod || bsParam?.testMethod || '—'}
+                              </td>
+                              <td className="px-4 py-3 text-gray-600">
+                                {unit || '—'}
+                              </td>
+                              <td className="px-4 py-3 text-gray-600">
+                                {p.specificationText ? (
+                                  p.specificationText
+                                ) : target !== null &&
+                                  target !== undefined ? (
+                                  <>
+                                    {target}
+                                    {unit || ''}
+                                    {tolerance !== null &&
+                                    tolerance !== undefined ? (
+                                      <>
+                                        {' ±'}
+                                        {tolerance}
+                                        {bsParam?.toleranceType ===
+                                          'PERCENTAGE' && '%'}
+                                      </>
+                                    ) : null}
+                                  </>
+                                ) : (
+                                  <span className="text-gray-400">—</span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 font-medium text-gray-800">
+                                {p.actualValue !== null &&
+                                p.actualValue !== undefined &&
+                                p.actualValue !== '' ? (
+                                  <span className="font-mono">
+                                    {p.actualValue}
+                                  </span>
+                                ) : (
+                                  <span className="text-gray-400">—</span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3">
+                                <span
+                                  className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-medium border ${
+                                    p.result === 'PASS'
+                                      ? 'bg-green-100 text-green-800 border-green-200'
+                                      : p.result === 'FAIL'
+                                        ? 'bg-red-100 text-red-800 border-red-200'
+                                        : 'bg-gray-100 text-gray-600 border-gray-200'
+                                  }`}
+                                >
+                                  {p.result || '—'}
                                 </span>
-                              ) : (
-                                <span className="text-xs text-gray-400">—</span>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
+                              </td>
+                              <td className="px-4 py-3">
+                                {p.files && p.files.length > 0 ? (
+                                  <span
+                                    className="text-xs font-medium text-blue-600 truncate max-w-xs"
+                                    title={p.files[0].fileName}
+                                  >
+                                    {p.files[0].fileName}
+                                  </span>
+                                ) : (
+                                  <span className="text-xs text-gray-400">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
                     </tbody>
                   </table>
                 </div>
               ) : (
                 <div className="rounded-lg border border-gray-100 bg-gray-50 p-6 text-center">
-                  <p className="text-sm text-gray-500">No parameter details available.</p>
+                  <p className="text-sm text-gray-500">
+                    No parameter details available.
+                  </p>
                 </div>
               )}
             </section>
 
             {/* Section 4: Retest Information */}
-            {selectedInspection?.retestAudits && selectedInspection.retestAudits.length > 0 && (
-              <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 md:p-6">
-                <div className="flex items-center gap-2 mb-3">
-                  <ChevronRight className="h-4 w-4 text-amber-400" />
-                  <h3 className="text-sm font-semibold text-amber-900 uppercase tracking-wider">
-                    Retest Information
-                  </h3>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-amber-200 bg-amber-100/50 text-amber-900">
-                        <th className="px-4 py-3 text-left font-semibold">Date & Time</th>
-                        <th className="px-4 py-3 text-left font-semibold">Stage</th>
-                        <th className="px-4 py-3 text-left font-semibold">Deviation</th>
-                        <th className="px-4 py-3 text-left font-semibold">Reason</th>
-                        <th className="px-4 py-3 text-left font-semibold">Action Taken</th>
-                        <th className="px-4 py-3 text-left font-semibold">Approved By</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-amber-200">
-                      {selectedInspection.retestAudits.map((audit: any) => (
-                        <tr key={audit.id}>
-                          <td className="px-4 py-3 font-mono text-xs text-gray-600">
-                            {new Date(audit.dateTime).toLocaleString()}
-                          </td>
-                          <td className="px-4 py-3 text-gray-800">{audit.stage}</td>
-                          <td className="px-4 py-3 text-gray-600">{audit.deviation}</td>
-                          <td className="px-4 py-3 text-gray-600">{audit.reason}</td>
-                          <td className="px-4 py-3 text-gray-600">{audit.actionTaken}</td>
-                          <td className="px-4 py-3 font-medium text-gray-800">{audit.approvedBy}</td>
+            {selectedInspection?.retestAudits &&
+              selectedInspection.retestAudits.length > 0 && (
+                <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 md:p-6">
+                  <div className="flex items-center gap-2 mb-3">
+                    <ChevronRight className="h-4 w-4 text-amber-400" />
+                    <h3 className="text-sm font-semibold text-amber-900 uppercase tracking-wider">
+                      Retest Information
+                    </h3>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b border-amber-200 bg-amber-100/50 text-amber-900">
+                          <th className="px-4 py-3 text-left font-semibold">
+                            Date & Time
+                          </th>
+                          <th className="px-4 py-3 text-left font-semibold">
+                            Stage
+                          </th>
+                          <th className="px-4 py-3 text-left font-semibold">
+                            Deviation
+                          </th>
+                          <th className="px-4 py-3 text-left font-semibold">
+                            Reason
+                          </th>
+                          <th className="px-4 py-3 text-left font-semibold">
+                            Action Taken
+                          </th>
+                          <th className="px-4 py-3 text-left font-semibold">
+                            Approved By
+                          </th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            )}
+                      </thead>
+                      <tbody className="divide-y divide-amber-200">
+                        {selectedInspection.retestAudits.map((audit) => (
+                          <tr key={audit.id}>
+                            <td className="px-4 py-3 font-mono text-xs text-gray-600">
+                              {new Date(audit.dateTime).toLocaleString()}
+                            </td>
+                            <td className="px-4 py-3 text-gray-800">
+                              {audit.stage}
+                            </td>
+                            <td className="px-4 py-3 text-gray-600">
+                              {audit.deviation}
+                            </td>
+                            <td className="px-4 py-3 text-gray-600">
+                              {audit.reason}
+                            </td>
+                            <td className="px-4 py-3 text-gray-600">
+                              {audit.actionTaken}
+                            </td>
+                            <td className="px-4 py-3 font-medium text-gray-800">
+                              {audit.approvedBy}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
           </div>
 
           <DialogFooter className="border-t border-gray-100 pt-4">

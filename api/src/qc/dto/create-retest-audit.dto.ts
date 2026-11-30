@@ -1,4 +1,4 @@
-import { IsInt, IsString } from 'class-validator';
+import { IsInt, IsString, IsOptional } from 'class-validator';
 
 export class CreateRetestAuditDto {
   @IsInt()
@@ -18,4 +18,8 @@ export class CreateRetestAuditDto {
 
   @IsString()
   approvedBy!: string;
+
+  @IsOptional()
+  @IsString()
+  dateTime?: string;
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useCallback } from 'react';
+import React, { useCallback, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { QrCode, Search, History } from 'lucide-react';
 import { Card } from '@/components/global';
@@ -9,10 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { toast } from '@/components/ui/use-toast';
 import { useRouter } from 'next/navigation';
-import {
-  qcApi,
-  type QcInspectionHistoryItem,
-} from '../services/qc.api';
+import { qcApi, type QcInspectionHistoryItem } from '../services/qc.api';
 import QcHistoryTable from './QcHistoryTable';
 
 export default function QcInspectionTab() {
@@ -22,7 +19,6 @@ export default function QcInspectionTab() {
   const scanMutation = useMutation({
     mutationFn: async (value: string) => (await qcApi.scanQr(value)).data,
     onSuccess: (data) => {
-      // Navigate to separate QC Inspection workspace
       router.push(`/qc/inspection?qrId=${encodeURIComponent(data.qrId)}`);
     },
     onError: (err: { response?: { data?: { message?: string } } }) => {
@@ -37,8 +33,8 @@ export default function QcInspectionTab() {
   const handleScan = useCallback(() => {
     if (!qrId.trim()) {
       toast({
-        title: 'QR ID is required',
-        description: 'Enter the final batch QR ID before scanning.',
+        title: 'FB Label is required',
+        description: 'Scan or enter the Final Batch FB Label before continuing.',
         variant: 'destructive',
       });
       return;
@@ -46,7 +42,6 @@ export default function QcInspectionTab() {
     scanMutation.mutate(qrId.trim());
   }, [qrId, scanMutation]);
 
-  // Handle Retest Action from History Table
   const handleRetest = useCallback(
     (item: QcInspectionHistoryItem) => {
       const batchQr = item.finalBatch?.qrId;
@@ -59,19 +54,41 @@ export default function QcInspectionTab() {
         return;
       }
 
-      // Navigate to workspace with retest mode
       router.push(`/qc/inspection?qrId=${encodeURIComponent(batchQr)}&retestId=${item.id}`);
+    },
+    [router]
+  );
+
+  const handleCompleteInspection = useCallback(
+    (qrIdValue: string) => {
+      router.push(`/qc/inspection?qrId=${encodeURIComponent(qrIdValue)}`);
     },
     [router]
   );
 
   return (
     <div className="space-y-6">
-      {/* 1. Final Batch QR Scan Card */}
+      {/* 1. FB Label Scan Card */}
       <Card className="border border-gray-200 p-6 bg-white shadow-sm">
-        <div className="flex flex-col gap-4 md:flex-row md:items-end">
+        <div className="flex items-center justify-between">
+          <div>
+            <div className="flex items-center gap-2">
+              <QrCode className="h-5 w-5 text-blue-600" />
+              <h3 className="text-lg font-semibold text-gray-900">
+                Scan FB Label → QC Tabular Form
+              </h3>
+            </div>
+            <p className="text-sm text-gray-500 mt-0.5">
+              Scan the Final Batch FB Label to open the QC Inspection Workspace.
+              Select the parameters to include, define the specification, then
+              save it and complete the inspection from history.
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-4 flex flex-col gap-4 md:flex-row md:items-end">
           <div className="flex-1">
-            <Label className="text-gray-900 font-medium">Final batch QR ID</Label>
+            <Label className="text-gray-900 font-medium">FB Label (Final Batch QR ID)</Label>
             <div className="relative mt-2">
               <Input
                 value={qrId}
@@ -81,7 +98,7 @@ export default function QcInspectionTab() {
                     handleScan();
                   }
                 }}
-                placeholder="Enter or scan Final Batch QR ID (e.g. FB-EXE-SR001-302030-B1)"
+                placeholder="Scan FB Label (e.g. FB-EXE-SR001-302030-B1)"
                 className="bg-white border-gray-200 pr-10 text-sm"
               />
               <QrCode className="absolute right-3 top-2.5 h-4 w-4 text-gray-400 pointer-events-none" />
@@ -94,7 +111,7 @@ export default function QcInspectionTab() {
               className="bg-blue-600 hover:bg-blue-700 text-white font-medium gap-1.5 shadow-sm"
             >
               <Search className="h-4 w-4" />
-              <span>{scanMutation.isPending ? 'Scanning...' : 'Scan Batch'}</span>
+              <span>{scanMutation.isPending ? 'Scanning...' : 'Scan FB Label'}</span>
             </Button>
           </div>
         </div>
@@ -115,7 +132,10 @@ export default function QcInspectionTab() {
             </p>
           </div>
         </div>
-        <QcHistoryTable onRetest={handleRetest} />
+        <QcHistoryTable
+          onRetest={handleRetest}
+          onCompleteInspection={handleCompleteInspection}
+        />
       </Card>
     </div>
   );

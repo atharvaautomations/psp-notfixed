@@ -11,6 +11,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { toast } from '@/components/ui/use-toast';
 
 import type {
@@ -19,19 +20,19 @@ import type {
 } from '../services/qc.api';
 
 export interface RowData {
-  specificationParameterId: number;
+  batchSpecificationParameterId: number;
   name: string;
   unit: string;
   testMethod: string;
-  targetValue?: number;
-  tolerance?: number;
-  toleranceType?: string;
+  targetValue?: number | null;
+  tolerance?: number | null;
+  toleranceType?: string | null;
   specificationText: string;
   isEnabled: boolean;
   isDependent: boolean;
   parentParameter?: string;
   actualValue: string;
-  status: 'PASS' | 'FAIL' | '';
+  status: 'PASS' | 'FAIL' | 'RETEST' | '';
   file?: File | null;
   existingFileName?: string;
 }
@@ -42,6 +43,8 @@ interface QcInspectionTableProps {
   isRetest?: boolean;
   retestInspectionId?: number | null;
   isSubmitting?: boolean;
+  mode?: 'inspection' | 'specification';
+  lockSelection?: boolean;
   onSave: (
     parameters: QcInspectionParameterInputDto[],
     filesMap: Record<number, File>
@@ -66,6 +69,33 @@ export const isRheometerParent = (name: string): boolean => {
   return n === 'rheometer';
 };
 
+function deriveRowStatus(
+  actualValue: string,
+  targetValue?: number | null,
+  tolerance?: number | null,
+  toleranceType?: string | null
+): 'PASS' | 'FAIL' | '' {
+  if (!actualValue || actualValue.trim() === '') return '';
+  const actual = parseFloat(actualValue);
+  if (Number.isNaN(actual)) return '';
+  if (targetValue === undefined || targetValue === null) return '';
+
+  if (tolerance === undefined || tolerance === null) {
+    return actual === targetValue ? 'PASS' : 'FAIL';
+  }
+
+  const min =
+    toleranceType === 'PERCENTAGE'
+      ? targetValue * (1 - tolerance / 100)
+      : targetValue - tolerance;
+  const max =
+    toleranceType === 'PERCENTAGE'
+      ? targetValue * (1 + tolerance / 100)
+      : targetValue + tolerance;
+
+  return actual >= min && actual <= max ? 'PASS' : 'FAIL';
+}
+
 // Helper to identify the 4 Rheometer sub-parameters
 export const isRheometerSubParam = (name: string): boolean => {
   const n = name.toLowerCase().trim();
@@ -85,6 +115,8 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
       isRetest = false,
       retestInspectionId = null,
       isSubmitting = false,
+      mode = 'inspection',
+      lockSelection = false,
       onSave,
       onReset,
       showSaveButton = true,
@@ -93,6 +125,7 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
     ref
   ) => {
   const [rows, setRows] = useState<RowData[]>([]);
+  const [resetDialogOpen, setResetDialogOpen] = useState(false);
 
     // Sync rows whenever specificationParameters or initialParameters change
   useEffect(() => {
@@ -106,14 +139,25 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
       isRheometerParent(p.name)
     );
     const initialRheometerEnabled = initialParameters.find(
-      (p) => p.specificationParameterId === rheometerParent?.id
+      (p) => p.batchSpecificationParameterId === rheometerParent?.id
     )?.isEnabled ?? false;
 
     const newRows: RowData[] = specificationParameters.map((spec) => {
       const isDep = isRheometerSubParam(spec.name);
 
       const existing = initialParameters.find(
-        (p) => p.specificationParameterId === spec.id
+        (p) => p.batchSpecificationParameterId === spec.id
+      );
+
+      const initialActual =
+        existing?.actualValue !== undefined && existing?.actualValue !== null
+          ? String(existing.actualValue)
+          : '';
+      const derivedStatus = deriveRowStatus(
+        initialActual,
+        spec.targetValue ?? null,
+        spec.tolerance ?? null,
+        spec.toleranceType ?? null
       );
 
       // Determine initial enabled state:
@@ -128,25 +172,24 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
       }
 
       return {
-        specificationParameterId: spec.id,
+        batchSpecificationParameterId: spec.id,
         name: spec.name,
-        unit: existing?.unit ?? '',
-        testMethod: existing?.testMethod ?? '',
-        targetValue: spec.targetValue,
-        tolerance: spec.tolerance,
+        // In specification mode, all input fields start empty — no prefilled values from spec
+        unit: mode === 'specification' ? '' : existing?.unit ?? '',
+        testMethod: mode === 'specification' ? '' : existing?.testMethod ?? '',
+        targetValue: mode === 'specification' ? undefined : spec.targetValue,
+        tolerance: mode === 'specification' ? undefined : spec.tolerance,
         toleranceType: spec.toleranceType,
-        specificationText: existing?.specificationText ?? '',
+        specificationText: mode === 'specification' ? '' : existing?.specificationText ?? '',
         isEnabled,
         isDependent: isDep,
         parentParameter: isDep ? 'Rheometer' : undefined,
-        actualValue:
-          existing?.actualValue !== undefined && existing?.actualValue !== null
-            ? String(existing.actualValue)
-            : '',
+        actualValue: initialActual,
         status:
-          existing?.result === 'PASS' || existing?.result === 'FAIL'
+          derivedStatus ||
+          (existing?.result === 'PASS' || existing?.result === 'FAIL'
             ? existing.result
-            : '',
+            : ''),
         file: null,
       };
     });
@@ -160,12 +203,12 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
       rows.forEach((r) => {
         const isIncluded = (!r.isDependent || isRheometerEnabled) && r.isEnabled;
         if (isIncluded && r.file) {
-          filesMap[r.specificationParameterId] = r.file;
+          filesMap[r.batchSpecificationParameterId] = r.file;
         }
       });
       return {
         parameters: rows.map((r) => ({
-          specificationParameterId: r.specificationParameterId,
+          batchSpecificationParameterId: r.batchSpecificationParameterId,
           actualValue: r.actualValue !== undefined && r.actualValue !== '' ? r.actualValue : undefined,
           result: r.status || undefined,
           isEnabled: r.isEnabled,
@@ -175,6 +218,9 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
             r.specificationText !== undefined && r.specificationText !== ''
               ? r.specificationText
               : undefined,
+          targetValue: r.targetValue ?? undefined,
+          tolerance: r.tolerance ?? undefined,
+          toleranceType: r.toleranceType ?? undefined,
         })),
         filesMap,
       };
@@ -189,15 +235,15 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
 
   // Toggle checkbox for a row
   const handleToggleSelect = (paramId: number, checked: boolean) => {
-    // During retest, parameter selection is locked
-    if (isRetest) return;
+    // During retest or completion of a saved specification, selection is locked
+    if (isRetest || lockSelection) return;
 
     setRows((prev) => {
-      const targetRow = prev.find((r) => r.specificationParameterId === paramId);
+      const targetRow = prev.find((r) => r.batchSpecificationParameterId === paramId);
       const isTogglingRheometer = targetRow && isRheometerParent(targetRow.name);
 
       return prev.map((row) => {
-        if (row.specificationParameterId === paramId) {
+        if (row.batchSpecificationParameterId === paramId) {
           return { ...row, isEnabled: checked };
         }
         // When user enables/disables Rheometer parent, auto-enable/disable sub-params
@@ -212,23 +258,21 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
     });
   };
 
-  // Update actual value
+  // Update actual value and auto-derive the result from specification ± tolerance
   const handleActualValueChange = (paramId: number, val: string) => {
     setRows((prev) =>
       prev.map((row) =>
-        row.specificationParameterId === paramId
-          ? { ...row, actualValue: val }
-          : row
-      )
-    );
-  };
-
-  // Update status dropdown
-  const handleStatusChange = (paramId: number, val: string) => {
-    setRows((prev) =>
-      prev.map((row) =>
-        row.specificationParameterId === paramId
-          ? { ...row, status: val as 'PASS' | 'FAIL' | '' }
+        row.batchSpecificationParameterId === paramId
+          ? {
+              ...row,
+              actualValue: val,
+              status: deriveRowStatus(
+                val,
+                row.targetValue,
+                row.tolerance,
+                row.toleranceType
+              ),
+            }
           : row
       )
     );
@@ -238,7 +282,7 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
   const handleTestMethodChange = (paramId: number, val: string) => {
     setRows((prev) =>
       prev.map((row) =>
-        row.specificationParameterId === paramId
+        row.batchSpecificationParameterId === paramId
           ? { ...row, testMethod: val }
           : row
       )
@@ -249,25 +293,35 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
   const handleUnitChange = (paramId: number, val: string) => {
     setRows((prev) =>
       prev.map((row) =>
-        row.specificationParameterId === paramId
+        row.batchSpecificationParameterId === paramId
           ? { ...row, unit: val }
           : row
       )
     );
   };
 
-  // Update Specification input
-  const handleSpecificationChange = (paramId: number, val: string) => {
+  // Update Target Value input (Specification column in specification mode)
+  const handleTargetValueChange = (paramId: number, val: string) => {
     setRows((prev) =>
       prev.map((row) =>
-        row.specificationParameterId === paramId
-          ? { ...row, specificationText: val }
+        row.batchSpecificationParameterId === paramId
+          ? { ...row, targetValue: val === '' ? undefined : Number(val) }
           : row
       )
     );
   };
 
-  // Handle file select
+  // Update Tolerance input
+  const handleToleranceChange = (paramId: number, val: string) => {
+    setRows((prev) =>
+      prev.map((row) =>
+        row.batchSpecificationParameterId === paramId
+          ? { ...row, tolerance: val === '' ? undefined : Number(val) }
+          : row
+      )
+    );
+  };
+
   const handleFileChange = (paramId: number, file: File | null) => {
     if (file) {
       const allowedExts = ['pdf', 'jpg', 'jpeg', 'png'];
@@ -293,7 +347,7 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
 
     setRows((prev) =>
       prev.map((row) =>
-        row.specificationParameterId === paramId
+        row.batchSpecificationParameterId === paramId
           ? { ...row, file: file }
           : row
       )
@@ -302,15 +356,17 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
 
   // Reset functionality
   const handleReset = () => {
-    const confirmed = window.confirm(
-      'Are you sure you want to reset the inspection? This will clear all entered actual values, statuses, and uploaded files.'
-    );
-    if (!confirmed) return;
+    setResetDialogOpen(true);
+  };
 
+  const performReset = () => {
+    setResetDialogOpen(false);
+    // In retest/completion mode selection is locked, so keep the saved parameter set.
+    const keepSelection = isRetest || lockSelection;
     setRows((prev) =>
       prev.map((row) => ({
         ...row,
-        isEnabled: false,
+        isEnabled: keepSelection ? row.isEnabled : false,
         actualValue: '',
         status: '',
         file: null,
@@ -337,56 +393,64 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
       return;
     }
 
-    // Validation 2: Each enabled row must have a valid actual value
-    // (Rheometer parent is a category header, not a test parameter)
-    for (const row of activeRows) {
-      // Skip Rheometer parent - it's a category header, not a measurable parameter
-      if (isRheometerParent(row.name)) continue;
+    // Validation 2: Each enabled row must have a valid actual value (inspection mode only)
+    if (mode === 'inspection') {
+      for (const row of activeRows) {
+        // Skip Rheometer parent - it's a category header, not a measurable parameter
+        if (isRheometerParent(row.name)) continue;
 
-      if (!row.actualValue.trim()) {
-        toast({
-          title: 'Missing Input / Value',
-          description: `Please enter an actual value for "${row.name}".`,
-          variant: 'destructive',
-        });
-        return;
-      }
-
-      // Validation 3: Each enabled row must have a status selected (PASS or FAIL)
-      if (!row.status) {
-        toast({
-          title: 'Missing Status',
-          description: `Please select a Status (Pass / Fail) for "${row.name}".`,
-          variant: 'destructive',
-        });
-        return;
+        if (!row.actualValue.trim()) {
+          toast({
+            title: 'Missing Input / Value',
+            description: `Please enter an actual value for "${row.name}".`,
+            variant: 'destructive',
+          });
+          return;
+        }
       }
     }
 
     // Build payload only for active submitted parameters
     const submissionParameters: QcInspectionParameterInputDto[] = rows.map((r) => {
       const isIncluded = (!r.isDependent || isRheometerEnabled) && r.isEnabled;
+      const actual =
+        mode === 'inspection' && isIncluded && r.actualValue.trim()
+          ? r.actualValue.trim()
+          : undefined;
       return {
-        specificationParameterId: r.specificationParameterId,
-        actualValue:
-          isIncluded && r.actualValue.trim() ? r.actualValue.trim() : undefined,
-        result: isIncluded && r.status ? (r.status as 'PASS' | 'FAIL') : undefined,
+        batchSpecificationParameterId: r.batchSpecificationParameterId,
+        ...(actual !== undefined ? { actualValue: actual } : {}),
+        ...(actual !== undefined
+          ? {
+              result: deriveRowStatus(
+                actual,
+                r.targetValue,
+                r.tolerance,
+                r.toleranceType
+              ) || undefined,
+            }
+          : {}),
         observations: undefined,
         isEnabled: isIncluded,
         testMethod: r.testMethod,
         unit: r.unit,
         specificationText: r.specificationText,
+        targetValue: r.targetValue ?? undefined,
+        tolerance: r.tolerance ?? undefined,
+        toleranceType: r.toleranceType ?? undefined,
       };
     });
 
-    // Build files map
+    // Build files map (inspection mode only)
     const filesMap: Record<number, File> = {};
-    rows.forEach((r) => {
-      const isIncluded = (!r.isDependent || isRheometerEnabled) && r.isEnabled;
-      if (isIncluded && r.file) {
-        filesMap[r.specificationParameterId] = r.file;
-      }
-    });
+    if (mode === 'inspection') {
+      rows.forEach((r) => {
+        const isIncluded = (!r.isDependent || isRheometerEnabled) && r.isEnabled;
+        if (isIncluded && r.file) {
+          filesMap[r.batchSpecificationParameterId] = r.file;
+        }
+      });
+    }
 
     onSave(submissionParameters, filesMap);
   };
@@ -413,7 +477,7 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
           <AlertCircle className="h-5 w-5 text-amber-600 shrink-0" />
           <div className="text-sm">
             <span className="font-semibold">Retest Mode Active:</span> Editing QC Inspection #{retestInspectionId}.
-            Please review and re-test the required parameters. Note: This retest can only be performed once.
+            Please review and re-test the required parameters. Enter numeric actual values; the result is calculated from the specification and tolerance.
           </div>
         </div>
       )}
@@ -421,10 +485,14 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
       {/* Section Heading */}
       <div className="border-b border-gray-100 pb-2">
         <h3 className="text-base font-semibold text-gray-900">
-          QC Inspection – Enter Actual Test Values
+          {mode === 'specification'
+            ? 'QC Specification – Define Test Parameters'
+            : 'QC Inspection – Enter Actual Test Values'}
         </h3>
         <p className="mt-0.5 text-sm text-gray-500">
-          Select the test parameters you want to enter values for and provide the required details.
+          {mode === 'specification'
+            ? 'Select the test parameters you want to include and define their test method, unit, specification, and tolerance.'
+            : 'Select the test parameters you want to enter values for and provide the required details.'}
         </p>
       </div>
 
@@ -439,24 +507,46 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
               <th className="min-w-[180px] px-4 py-3.5 font-semibold border-r border-blue-100">
                 Test Parameter
               </th>
-              <th className="min-w-[150px] px-4 py-3.5 font-semibold border-r border-blue-100">
-                Test Method
-              </th>
-              <th className="min-w-[120px] px-4 py-3.5 font-semibold border-r border-blue-100">
-                Unit
-              </th>
-              <th className="min-w-[180px] px-4 py-3.5 font-semibold border-r border-blue-100">
-                Specification
-              </th>
-              <th className="min-w-[120px] px-4 py-3.5 font-semibold border-r border-blue-100">
-                Actual Value
-              </th>
-              <th className="min-w-[100px] px-4 py-3.5 font-semibold border-r border-blue-100">
-                Result
-              </th>
-              <th className="min-w-[180px] px-4 py-3.5 font-semibold">
-                Upload File
-              </th>
+              {mode === 'specification' ? (
+                <>
+                  <th className="min-w-[150px] px-4 py-3.5 font-semibold border-r border-blue-100">
+                    Test Method
+                  </th>
+                  <th className="min-w-[120px] px-4 py-3.5 font-semibold border-r border-blue-100">
+                    Unit
+                  </th>
+                  <th className="min-w-[150px] px-4 py-3.5 font-semibold border-r border-blue-100">
+                    Specification
+                  </th>
+                  <th className="min-w-[120px] px-4 py-3.5 font-semibold border-r border-blue-100 text-center">
+                    Tolerance
+                  </th>
+                </>
+              ) : (
+                <>
+                  <th className="min-w-[150px] px-4 py-3.5 font-semibold border-r border-blue-100">
+                    Test Method
+                  </th>
+                  <th className="min-w-[120px] px-4 py-3.5 font-semibold border-r border-blue-100">
+                    Unit
+                  </th>
+                  <th className="min-w-[180px] px-4 py-3.5 font-semibold border-r border-blue-100">
+                    Specification
+                  </th>
+                  <th className="min-w-[100px] px-4 py-3.5 font-semibold border-r border-blue-100 text-center">
+                    Tolerance
+                  </th>
+                  <th className="min-w-[120px] px-4 py-3.5 font-semibold border-r border-blue-100">
+                    Actual Value
+                  </th>
+                  <th className="min-w-[100px] px-4 py-3.5 font-semibold border-r border-blue-100">
+                    Result
+                  </th>
+                  <th className="min-w-[180px] px-4 py-3.5 font-semibold">
+                    Upload File
+                  </th>
+                </>
+              )}
             </tr>
           </thead>
 
@@ -467,7 +557,7 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
                 return null;
               }
 
-              const fileInputId = `file-input-${row.specificationParameterId}`;
+              const fileInputId = `file-input-${row.batchSpecificationParameterId}`;
               const isEnabled = row.isEnabled;
               const isDependent = row.isDependent;
               const isRheometer = isRheometerParent(row.name);
@@ -481,7 +571,7 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
 
               return (
                 <tr
-                  key={row.specificationParameterId}
+                  key={row.batchSpecificationParameterId}
                   className={`transition-colors ${rowBgClass}`}
                 >
                   {/* 1. Select Column */}
@@ -490,17 +580,19 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
                       {/* Rheometer sub-parameters: no checkbox, auto-enabled via parent */}
                       {isDependent ? null : (
                         <Checkbox
-                          id={`check-${row.specificationParameterId}`}
+                          id={`check-${row.batchSpecificationParameterId}`}
                           checked={isEnabled}
                           onCheckedChange={(checked) =>
                             handleToggleSelect(
-                              row.specificationParameterId,
+                              row.batchSpecificationParameterId,
                               Boolean(checked)
                             )
                           }
-                          disabled={isRetest}
+                          disabled={isRetest || lockSelection}
                           className={`h-5 w-5 rounded border-gray-300 data-[state=checked]:bg-blue-600 data-[state=checked]:border-blue-600 ${
-                            isRetest ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
+                            isRetest || lockSelection
+                              ? 'cursor-not-allowed opacity-50'
+                              : 'cursor-pointer'
                           }`}
                         />
                       )}
@@ -531,14 +623,14 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
                   <td className="px-4 py-3.5 border-r border-gray-100 align-middle">
                     {isRheometer ? (
                       null
-                    ) : (
+                    ) : mode === 'specification' ? (
                       <Input
                         type="text"
                         disabled={!isEnabled}
                         value={row.testMethod}
                         onChange={(e) =>
                           handleTestMethodChange(
-                            row.specificationParameterId,
+                            row.batchSpecificationParameterId,
                             e.target.value
                           )
                         }
@@ -549,6 +641,12 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
                             : 'bg-gray-100/70 border-gray-200 text-gray-400 cursor-not-allowed placeholder:text-gray-300'
                         }`}
                       />
+                    ) : (
+                      <div className="flex items-center h-full">
+                        <span className="text-xs text-gray-600">
+                          {row.testMethod || '—'}
+                        </span>
+                      </div>
                     )}
                   </td>
 
@@ -556,14 +654,14 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
                   <td className="px-4 py-3.5 border-r border-gray-100 align-middle">
                     {isRheometer ? (
                       null
-                    ) : (
+                    ) : mode === 'specification' ? (
                       <Input
                         type="text"
                         disabled={!isEnabled}
                         value={row.unit}
                         onChange={(e) =>
                           handleUnitChange(
-                            row.specificationParameterId,
+                            row.batchSpecificationParameterId,
                             e.target.value
                           )
                         }
@@ -574,159 +672,249 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
                             : 'bg-gray-100/70 border-gray-200 text-gray-400 cursor-not-allowed placeholder:text-gray-300'
                         }`}
                       />
+                    ) : (
+                      <div className="flex items-center h-full">
+                        <span className="text-xs text-gray-600">
+                          {row.unit || '—'}
+                        </span>
+                      </div>
                     )}
                   </td>
 
-                  {/* 5. Specification (set with tolerance) */}
+                  {/* 5. Specification */}
                   <td className="px-4 py-3.5 border-r border-gray-100 align-middle">
                     {isRheometer ? (
                       null
-                    ) : (
+                    ) : mode === 'specification' ? (
                       <Input
-                        type="text"
+                        type="number"
+                        step="0.01"
                         disabled={!isEnabled}
-                        value={row.specificationText}
-                        onChange={(e) =>
-                          handleSpecificationChange(
-                            row.specificationParameterId,
-                            e.target.value
-                          )
+                        value={
+                          row.targetValue !== undefined
+                            ? String(row.targetValue)
+                            : ''
                         }
-                        placeholder="Specification with tolerance"
-                        className={`h-9 w-full bg-white transition-all text-sm ${
+                        onChange={(e) => {
+                          handleTargetValueChange(
+                            row.batchSpecificationParameterId,
+                            e.target.value
+                          );
+                        }}
+                        placeholder="e.g. 60"
+                        className={`h-9 w-full bg-white transition-all text-sm text-right ${
                           isEnabled
                             ? 'border-gray-200 focus:border-blue-500 focus:ring-1 focus:ring-blue-500'
                             : 'bg-gray-100/70 border-gray-200 text-gray-400 cursor-not-allowed placeholder:text-gray-300'
                         }`}
                       />
+                    ) : (
+                      <div className="flex items-center h-full">
+                        <span
+                          className={`text-xs font-medium monospace ${
+                            row.targetValue !== undefined && row.targetValue !== null
+                              ? 'text-gray-900'
+                              : 'text-gray-500'
+                          }`}
+                        >
+                          {row.targetValue !== undefined && row.targetValue !== null
+                            ? row.targetValue
+                            : '—'}
+                        </span>
+                      </div>
                     )}
                   </td>
 
-                  {/* 6. Actual Value */}
-                  <td className="px-4 py-3.5 border-r border-gray-100 align-middle">
-                    {isRheometer ? (
-                      null
-                    ) : (
-                      <Input
-                        type="text"
-                        disabled={!isEnabled}
-                        value={row.actualValue}
-                        onChange={(e) =>
-                          handleActualValueChange(
-                            row.specificationParameterId,
-                            e.target.value
-                          )
-                        }
-                        placeholder={
-                          row.targetValue !== undefined && row.targetValue !== null
-                            ? `e.g. ${row.targetValue}`
-                            : 'Enter value'
-                        }
-                        className={`h-9 w-full bg-white transition-all text-sm font-medium ${
-                          isEnabled
-                            ? 'border-gray-200 focus:border-blue-500 focus:ring-1 focus:ring-blue-500'
-                            : 'bg-gray-100/70 border-gray-200 text-gray-400 cursor-not-allowed placeholder:text-gray-300'
-                        }`}
-                      />
-                    )}
-                  </td>
-
-                  {/* 7. Result */}
-                  <td className="px-4 py-3.5 border-r border-gray-100 align-middle">
-                    {isRheometer ? (
-                      null
-                    ) : (
-                      <select
-                        disabled={!isEnabled}
-                        value={row.status}
-                        onChange={(e) =>
-                          handleStatusChange(
-                            row.specificationParameterId,
-                            e.target.value
-                          )
-                        }
-                        className={`h-9 w-full rounded-md border px-3 py-1.5 text-sm font-medium transition-all ${
-                          !isEnabled
-                            ? 'bg-gray-100/70 border-gray-200 text-gray-400 cursor-not-allowed'
-                            : row.status === 'PASS'
-                              ? 'border-green-300 bg-green-50/70 text-green-700 font-semibold focus:border-green-500'
-                              : row.status === 'FAIL'
-                                ? 'border-red-300 bg-red-50/70 text-red-700 font-semibold focus:border-red-500'
-                                : 'border-gray-200 bg-white text-gray-700 focus:border-blue-500'
-                        }`}
-                      >
-                        <option value="" className="text-gray-500 font-normal">
-                          Select
-                        </option>
-                        <option value="PASS" className="text-green-700 font-medium">
-                          Pass
-                        </option>
-                        <option value="FAIL" className="text-red-700 font-medium">
-                          Fail
-                        </option>
-                      </select>
-                    )}
-                  </td>
-
-                  {/* 8. Upload File */}
-                  <td className="px-4 py-3.5 align-middle">
-                    {isRheometer ? (
-                      null
-                    ) : (
-                      <>
-                        <input
-                          id={fileInputId}
-                          type="file"
-                          disabled={!isEnabled}
-                          accept=".pdf,.jpg,.jpeg,.png"
-                          className="hidden"
-                          onChange={(e) => {
-                            const file = e.target.files?.[0] || null;
-                            handleFileChange(row.specificationParameterId, file);
-                            e.target.value = '';
-                          }}
-                        />
-
-                        {row.file ? (
-                          <div className="flex items-center justify-between gap-1.5 rounded-md border border-blue-200 bg-white px-2.5 py-1.5 text-xs text-blue-900 shadow-2xs">
-                            <div className="flex items-center gap-1.5 overflow-hidden">
-                              <FileText className="h-4 w-4 shrink-0 text-blue-600" />
-                              <span
-                                className="truncate max-w-[120px] font-medium"
-                                title={row.file.name}
-                              >
-                                {row.file.name}
-                              </span>
-                            </div>
-                            {isEnabled && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleFileChange(row.specificationParameterId, null)
-                                }
-                                className="rounded p-0.5 text-blue-500 hover:bg-blue-100 hover:text-red-600 transition-colors"
-                                title="Remove file"
-                              >
-                                <X className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        ) : (
-                          <label
-                            htmlFor={isEnabled ? fileInputId : undefined}
-                            className={`inline-flex items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium shadow-xs transition-all ${
-                              isEnabled
-                                ? 'cursor-pointer border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
-                                : 'cursor-not-allowed border-gray-200 bg-gray-100/70 text-gray-400'
+                  {/* Tolerance (inspection mode - read-only) */}
+                  {mode === 'inspection' && (
+                    <td className="px-4 py-3.5 border-r border-gray-100 align-middle text-center">
+                      {isRheometer ? (
+                        null
+                      ) : (
+                        <div className="flex flex-col items-center">
+                          <span
+                            className={`text-xs font-medium monospace ${
+                              row.tolerance !== undefined && row.tolerance !== null
+                                ? 'text-gray-900'
+                                : 'text-gray-500'
                             }`}
                           >
-                            <Upload className="h-3.5 w-3.5 text-gray-400" />
-                            <span>Choose File</span>
-                          </label>
-                        )}
-                      </>
-                    )}
-                  </td>
+                            {row.tolerance !== undefined && row.tolerance !== null
+                              ? `± ${row.tolerance}${
+                                  row.toleranceType === 'PERCENTAGE' ? '%' : ''
+                                }`
+                              : '—'}
+                          </span>
+                          {row.targetValue !== undefined &&
+                            row.targetValue !== null &&
+                            row.tolerance !== undefined &&
+                            row.tolerance !== null && (
+                              <span className="text-[10px] text-gray-500">
+                                {row.toleranceType === 'PERCENTAGE'
+                                  ? `${(
+                                      row.targetValue *
+                                      (1 - row.tolerance / 100)
+                                    ).toFixed(2)} to ${(
+                                      row.targetValue *
+                                      (1 + row.tolerance / 100)
+                                    ).toFixed(2)}`
+                                  : `${row.targetValue - row.tolerance} to ${
+                                      row.targetValue + row.tolerance
+                                    }`}
+                              </span>
+                            )}
+                        </div>
+                      )}
+                    </td>
+                  )}
+
+                  {/* 6. Tolerence (specification mode only) */}
+                  {mode === 'specification' && (
+                    <td className="px-4 py-3.5 border-r border-gray-100 align-middle text-center">
+                      {isRheometer ? (
+                        null
+                      ) : (
+                        <Input
+                          type="number"
+                          step="0.01"
+                          disabled={!isEnabled}
+                          value={
+                            row.tolerance !== undefined
+                              ? String(row.tolerance)
+                              : ''
+                          }
+                          onChange={(e) =>
+                            handleToleranceChange(
+                              row.batchSpecificationParameterId,
+                              e.target.value
+                            )
+                          }
+                          placeholder="0.00"
+                          className={`h-9 w-full bg-white transition-all text-sm text-center ${
+                            isEnabled
+                              ? 'border-gray-200 focus:border-blue-500 focus:ring-1 focus:ring-blue-500'
+                              : 'bg-gray-100/70 border-gray-200 text-gray-400 cursor-not-allowed placeholder:text-gray-300'
+                          }`}
+                        />
+                      )}
+                    </td>
+                  )}
+
+                  {/* 6. Actual Value (inspection mode only) */}
+                  {mode === 'inspection' && (
+                    <td className="px-4 py-3.5 border-r border-gray-100 align-middle">
+                      {isRheometer ? (
+                        null
+                      ) : (
+                        <Input
+                          type="number"
+                          step="any"
+                          inputMode="decimal"
+                          disabled={!isEnabled}
+                          value={row.actualValue}
+                          onChange={(e) =>
+                            handleActualValueChange(
+                              row.batchSpecificationParameterId,
+                              e.target.value
+                            )
+                          }
+                          placeholder={
+                            row.targetValue !== undefined && row.targetValue !== null
+                              ? `e.g. ${row.targetValue}`
+                              : 'Enter value'
+                          }
+                          className={`h-9 w-full bg-white transition-all text-sm font-medium ${
+                            isEnabled
+                              ? 'border-gray-200 focus:border-blue-500 focus:ring-1 focus:ring-blue-500'
+                              : 'bg-gray-100/70 border-gray-200 text-gray-400 cursor-not-allowed placeholder:text-gray-300'
+                          }`}
+                        />
+                      )}
+                    </td>
+                  )}
+
+                  {/* 7. Result (inspection mode only) */}
+                  {mode === 'inspection' && (
+                    <td className="px-4 py-3.5 border-r border-gray-100 align-middle">
+                      {isRheometer ? (
+                        null
+                      ) : (
+                        <div className={`text-xs font-semibold px-2 py-1.5 rounded ${
+                          row.status === 'PASS'
+                            ? 'bg-green-50 text-green-700 border border-green-200'
+                            : row.status === 'FAIL'
+                              ? 'bg-red-50 text-red-700 border border-red-200'
+                              : row.status === 'RETEST'
+                                ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                : 'bg-gray-100 text-gray-400 border border-gray-200'
+                        } w-full text-center`}>
+                          {row.status || '—'}
+                        </div>
+                      )}
+                    </td>
+                  )}
+
+                  {/* 8. Upload File (inspection mode only) */}
+                  {mode === 'inspection' && (
+                    <td className="px-4 py-3.5 align-middle">
+                      {isRheometer ? (
+                        null
+                      ) : (
+                        <>
+                          <input
+                            id={fileInputId}
+                            type="file"
+                            disabled={!isEnabled}
+                            accept=".pdf,.jpg,.jpeg,.png"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0] || null;
+                              handleFileChange(row.batchSpecificationParameterId, file);
+                              e.target.value = '';
+                            }}
+                          />
+
+                          {row.file ? (
+                            <div className="flex items-center justify-between gap-1.5 rounded-md border border-blue-200 bg-white px-2.5 py-1.5 text-xs text-blue-900 shadow-2xs">
+                              <div className="flex items-center gap-1.5 overflow-hidden">
+                                <FileText className="h-4 w-4 shrink-0 text-blue-600" />
+                                <span
+                                  className="truncate max-w-[120px] font-medium"
+                                  title={row.file.name}
+                                >
+                                  {row.file.name}
+                                </span>
+                              </div>
+                              {isEnabled && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleFileChange(row.batchSpecificationParameterId, null)
+                                  }
+                                  className="rounded p-0.5 text-blue-500 hover:bg-blue-100 hover:text-red-600 transition-colors"
+                                  title="Remove file"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <label
+                              htmlFor={isEnabled ? fileInputId : undefined}
+                              className={`inline-flex items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium shadow-xs transition-all ${
+                                isEnabled
+                                  ? 'cursor-pointer border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
+                                  : 'cursor-not-allowed border-gray-200 bg-gray-100/70 text-gray-400'
+                              }`}
+                            >
+                              <Upload className="h-3.5 w-3.5 text-gray-400" />
+                              <span>Choose File</span>
+                            </label>
+                          )}
+                        </>
+                      )}
+                    </td>
+                  )}
                 </tr>
               );
             })}
@@ -759,13 +947,23 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
               ) : (
                 <>
                   <FileCheck className="h-4 w-4" />
-                  <span>{isRetest ? 'Save Retest' : 'Save Inspection'}</span>
+                  <span>{isRetest ? 'Save Retest' : mode === 'specification' ? 'Save Specification' : 'Save Inspection'}</span>
                 </>
               )}
             </Button>
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={resetDialogOpen}
+        title="Reset inspection?"
+        description="This clears all entered actual values, results, and uploaded files."
+        confirmLabel="Reset"
+        destructive
+        onConfirm={performReset}
+        onOpenChange={setResetDialogOpen}
+      />
     </div>
   );
 });

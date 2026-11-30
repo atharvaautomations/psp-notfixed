@@ -2,9 +2,25 @@ import { IsInt, IsOptional, IsNumber, IsEnum, IsString, IsBoolean, ValidateNeste
 import { Type } from 'class-transformer';
 import { QcParameterResult } from '@prisma/client';
 
+export class QcInspectionFileInputDto {
+  @IsString()
+  fileName!: string;
+
+  @IsString()
+  filePath!: string;
+
+  @IsOptional()
+  @IsInt()
+  fileSize?: number;
+
+  @IsOptional()
+  @IsString()
+  mimeType?: string;
+}
+
 export class QcInspectionParameterInputDto {
   @IsInt()
-  specificationParameterId!: number;
+  batchSpecificationParameterId!: number;
 
   @IsOptional()
   @IsString()
@@ -32,7 +48,46 @@ export class QcInspectionParameterInputDto {
 
   @IsOptional()
   @IsString()
-  specificationText?: string;
+  specificationText?: string | null;
+
+  @IsOptional()
+  @IsNumber()
+  targetValue?: number;
+
+  @IsOptional()
+  @IsNumber()
+  tolerance?: number;
+
+  @IsOptional()
+  @IsString()
+  toleranceType?: string | null;
+
+  @IsOptional()
+  @ValidateNested({ each: true })
+  @Type(() => QcInspectionFileInputDto)
+  @IsArray()
+  files?: QcInspectionFileInputDto[];
+}
+
+export class CorrectiveActionInputDto {
+  @IsString()
+  stage!: string;
+
+  @IsString()
+  deviation!: string;
+
+  @IsString()
+  reason!: string;
+
+  @IsString()
+  actionTaken!: string;
+
+  @IsString()
+  approvedBy!: string;
+
+  @IsOptional()
+  @IsString()
+  dateTime?: string;
 }
 
 export class CreateQcInspectionDto {
@@ -50,9 +105,10 @@ export class CreateQcInspectionDto {
 
   @IsOptional()
   @IsInt()
-  inspectedById?: number;
+  inspectionId?: number;
 
   @IsOptional()
-  @IsInt()
-  inspectionId?: number;
+  @ValidateNested()
+  @Type(() => CorrectiveActionInputDto)
+  correctiveAction?: CorrectiveActionInputDto;
 }

@@ -37,7 +37,19 @@ export interface QcSpecificationPayload {
   elongation?: number;
   specificGravity?: number;
   compressionSet?: number;
-  parameters?: QcSpecificationParameter[];
+  parameters?: QcSpecificationParameterInput[];
+}
+
+export interface QcSpecificationParameterInput {
+  name: string;
+  testMethod?: string;
+  unit?: string;
+  targetValue?: number;
+  tolerance?: number;
+  toleranceType?: string;
+  displayOrder?: number;
+  isEnabled?: boolean;
+  isDependentOnElongation?: boolean;
 }
 
 export interface ScanQcResponse {
@@ -63,10 +75,59 @@ export interface ScanQcResponse {
     compressionSet?: number;
     parameters?: QcSpecificationParameter[];
   };
+  batchSpecification?: {
+    id: number;
+    parameters: Array<{
+      id: number;
+      specificationParameterId: number;
+      name: string;
+      testMethod?: string | null;
+      unit?: string | null;
+      targetValue?: number;
+      tolerance?: number;
+      toleranceType?: string | null;
+      minValue?: number | null;
+      maxValue?: number | null;
+      displayOrder: number;
+      isEnabled: boolean;
+      isDependentOnElongation?: boolean;
+    }>;
+  };
+  draftInspection?: {
+    id: number;
+    parameters: Array<{
+      batchSpecificationParameterId: number;
+      testMethod?: string | null;
+      unit?: string | null;
+      specificationText?: string | null;
+      isEnabled: boolean;
+    }>;
+  } | null;
+  previousAudits?: RetestAuditRecord[];
+  retestLimit?: number;
+  attemptCount?: number;
+}
+
+export interface RetestAuditRecord {
+  id: number;
+  qcInspectionId: number;
+  dateTime: string;
+  stage: string;
+  deviation: string;
+  reason: string;
+  actionTaken: string;
+  approvedBy: string;
+}
+
+export interface QcUploadedFileMeta {
+  fileName: string;
+  filePath: string;
+  fileSize?: number;
+  mimeType?: string;
 }
 
 export interface QcInspectionParameterInputDto {
-  specificationParameterId: number;
+  batchSpecificationParameterId: number;
   actualValue?: string;
   result?: 'PASS' | 'FAIL' | 'RETEST';
   observations?: string;
@@ -74,11 +135,25 @@ export interface QcInspectionParameterInputDto {
   testMethod?: string;
   unit?: string;
   specificationText?: string | null;
+  targetValue?: number;
+  tolerance?: number;
+  toleranceType?: string | null;
+  files?: QcUploadedFileMeta[];
+}
+
+export interface CorrectiveActionInput {
+  stage: string;
+  deviation: string;
+  reason: string;
+  actionTaken: string;
+  approvedBy: string;
+  dateTime?: string;
 }
 
 export interface CreateInspectionResponse {
   message: string;
   inspection: QcInspectionDetail;
+  attemptNumber?: number;
 }
 
 export interface InspectionPayload {
@@ -87,6 +162,21 @@ export interface InspectionPayload {
   remarks?: string;
   inspectedById?: number;
   inspectionId?: number;
+  correctiveAction?: CorrectiveActionInput;
+}
+
+export interface SaveSpecificationDraftPayload {
+  finalBatchId: number;
+  parameters: Array<{
+    batchSpecificationParameterId: number;
+    testMethod?: string;
+    unit?: string;
+    targetValue?: number | null;
+    tolerance?: number | null;
+    toleranceType?: string | null;
+    specificationText?: string | null;
+    isEnabled?: boolean;
+  }>;
 }
 
 export type QcParameterResult = 'PASS' | 'FAIL' | 'RETEST';
@@ -106,11 +196,27 @@ export interface QcInspectionFile {
   createdAt: string;
 }
 
+export interface QcBatchSpecificationParameter {
+  id: number;
+  specificationParameterId: number;
+  name: string;
+  testMethod?: string | null;
+  unit?: string | null;
+  targetValue?: number | null;
+  tolerance?: number | null;
+  toleranceType?: string | null;
+  minValue?: number | null;
+  maxValue?: number | null;
+  displayOrder: number;
+  isEnabled: boolean;
+  isDependentOnElongation?: boolean;
+}
+
 export interface QcInspectionParameter {
   id: number;
   inspectionId: number;
-  specificationParameterId: number;
-  specificationParameter?: QcSpecificationParameter;
+  batchSpecificationParameterId?: number | null;
+  batchSpecificationParameter?: QcBatchSpecificationParameter | null;
   actualValue?: string | null;
   result?: 'PASS' | 'FAIL' | 'RETEST';
   observations?: string;
@@ -118,6 +224,7 @@ export interface QcInspectionParameter {
   testMethod?: string | null;
   unit?: string | null;
   specificationText?: string | null;
+  targetValue?: number | null;
   files?: QcInspectionFile[];
 }
 
@@ -125,12 +232,19 @@ export interface QcInspectionHistoryItem {
   id: number;
   status: 'PASS' | 'FAIL' | 'RETEST';
   overallResult?: 'PASS' | 'FAIL' | 'RETEST';
+  isDraft?: boolean;
+  attemptNumber?: number;
+  parentInspectionId?: number | null;
   remarks?: string;
   testedAt?: string;
   parameters?: QcInspectionParameter[];
   files?: QcInspectionFile[];
-  retestAudits?: any[];
+  retestAudits?: RetestAuditRecord[];
   labelInfo?: any;
+  inspectedBy?: {
+    id: number;
+    name: string;
+  };
   finalBatch: {
     id?: number;
     qrId: string;
@@ -177,6 +291,7 @@ export interface CreateRetestAuditDto {
   reason: string;
   actionTaken: string;
   approvedBy: string;
+  dateTime?: string;
 }
 
 export interface QcInspectionDetail {
@@ -215,31 +330,6 @@ export interface QcInspectionDetail {
   parameters: QcInspectionParameter[];
 }
 
-export interface ScanQcResponse {
-  finalBatchId: number;
-  qrId: string;
-  recipe?: {
-    id: number;
-    recipeCode: string;
-    name: string;
-  };
-  batch?: {
-    batchNumber?: number;
-    execution?: {
-      executionCode?: string;
-    };
-    [key: string]: unknown;
-  };
-  specification: {
-    hardness?: number;
-    tensile?: number;
-    elongation?: number;
-    specificGravity?: number;
-    compressionSet?: number;
-    parameters?: QcSpecificationParameter[];
-  };
-}
-
 export const qcApi = {
   getSpecifications: () => api.get<QcSpecification[]>('/qc/specification'),
 
@@ -269,13 +359,19 @@ export const qcApi = {
   createInspection: (data: InspectionPayload) =>
     api.post<CreateInspectionResponse>('/qc/inspection', data),
 
+  saveSpecificationDraft: (data: SaveSpecificationDraftPayload) =>
+    api.post('/qc/specification-draft', data),
+
+  getRetestLimit: () =>
+    api.get<{ limit: number }>('/qc/retest-limit'),
+
   getInspections: () => api.get<QcInspectionHistoryItem[]>('/qc/inspection'),
 
   getInspectionById: (id: number) =>
     api.get<QcInspectionDetail>(`/qc/inspection/${id}`),
 
   uploadFile: (data: FormData) =>
-    api.post('/qc/upload', data, {
+    api.post<QcUploadedFileMeta>('/qc/upload', data, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }),
 

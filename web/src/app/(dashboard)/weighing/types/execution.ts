@@ -19,6 +19,10 @@ export interface ExecutionItem {
   batchCount: number;
   status: ExecutionStatus;
   scheduledDate?: string | null;
+  operatorName?: string;
+  productionBatchNumber?: string | null;
+  masterBatchExpiringDate?: string | null;
+  finalBatchExpiringDate?: string | null;
 }
 
 export interface ExecutionScheduleDetail {

@@ -26,6 +26,7 @@ import { ScanQcDto } from './dto/scan-qc.dto';
 import { CreateQcInspectionDto } from './dto/create-qc-inspection.dto';
 import { SaveQcLabelInfoDto } from './dto/save-qc-label.dto';
 import { CreateRetestAuditDto } from './dto/create-retest-audit.dto';
+import { SaveQcSpecificationDraftDto } from './dto/save-specification-draft.dto';
 
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
@@ -92,6 +93,19 @@ export class QcController {
     @CurrentUser() user: any
   ) {
     return this.qcService.createInspection(dto, user.id);
+  }
+
+  @Post('specification-draft')
+  saveSpecificationDraft(
+    @Body() dto: SaveQcSpecificationDraftDto,
+    @CurrentUser() user: any
+  ) {
+    return this.qcService.saveSpecificationDraft(dto, user.id);
+  }
+
+  @Get('retest-limit')
+  getRetestLimit() {
+    return this.qcService.findRetestLimit();
   }
 
   @Post('label-info')
