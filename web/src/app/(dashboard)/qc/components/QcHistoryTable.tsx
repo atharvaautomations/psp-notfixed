@@ -85,10 +85,13 @@ export default function QcHistoryTable({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const pageSizeOptions = [10, 25, 50];
-  const [selectedInspection, setSelectedInspection] =
-    useState<QcInspectionHistoryItem | null>(null);
+  const [selectedBatchAttempts, setSelectedBatchAttempts] =
+    useState<QcInspectionHistoryItem[]>([]);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [dialogExpanded, setDialogExpanded] = useState<Record<number, boolean>>(
+    {}
+  );
 
   const { data: retestLimitData } = useQuery({
     queryKey: ['qc-retest-limit'],
@@ -170,8 +173,9 @@ export default function QcHistoryTable({
       });
   }, [inspections]);
 
-  const openDetail = (item: QcInspectionHistoryItem) => {
-    setSelectedInspection(item);
+  const openDetail = (attempts: QcInspectionHistoryItem[]) => {
+    setSelectedBatchAttempts(attempts);
+    setDialogExpanded({});
     setDialogOpen(true);
   };
 
@@ -232,7 +236,7 @@ export default function QcHistoryTable({
                 <Fragment key={group.key}>
                   <TableRow
                     className="hover:bg-gray-50/50 cursor-pointer transition-colors"
-                    onClick={() => display && openDetail(display)}
+                    onClick={() => openDetail(group.attempts)}
                   >
                     <TableCell className="px-2">
                       {canExpand ? (
@@ -379,7 +383,7 @@ export default function QcHistoryTable({
                       <TableRow
                         key={`${group.key}-${attempt.id}`}
                         className="bg-slate-50/60 hover:bg-slate-100/70 cursor-pointer"
-                        onClick={() => openDetail(attempt)}
+                        onClick={() => openDetail(group.attempts)}
                       >
                         <TableCell />
                         <TableCell className="font-mono text-xs text-gray-500">
@@ -488,29 +492,29 @@ export default function QcHistoryTable({
             <div className="flex items-center justify-between">
               <div>
                 <DialogTitle className="text-lg font-bold text-gray-900">
-                  Inspection Details #{selectedInspection?.id}
+                  Inspection Details
                 </DialogTitle>
                 <DialogDescription className="text-sm text-gray-500">
-                  Final Batch: {selectedInspection?.finalBatch.qrId}
+                  Final Batch: {selectedBatchAttempts[0]?.finalBatch.qrId}
                 </DialogDescription>
               </div>
-              <div className="flex items-center gap-2">
+              {selectedBatchAttempts.length > 0 && (
                 <span
                   className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${statusBadge(
-                    resultOf(selectedInspection ?? undefined),
-                    selectedInspection?.isDraft
+                    resultOf(selectedBatchAttempts[selectedBatchAttempts.length - 1] ?? undefined),
+                    selectedBatchAttempts[selectedBatchAttempts.length - 1]?.isDraft
                   )}`}
                 >
-                  {selectedInspection?.isDraft
+                  {selectedBatchAttempts[selectedBatchAttempts.length - 1]?.isDraft
                     ? 'DRAFT'
-                    : resultOf(selectedInspection ?? undefined)}
+                    : resultOf(selectedBatchAttempts[selectedBatchAttempts.length - 1] ?? undefined)}
                 </span>
-              </div>
+              )}
             </div>
           </DialogHeader>
 
           <div className="p-4 md:p-6 space-y-6">
-            {/* Section 1: Batch Information */}
+            {/* Section 1: Batch Information (shown once) */}
             <section className="rounded-xl border border-gray-200 bg-white p-4 md:p-6">
               <div className="flex items-center gap-2 mb-3">
                 <ChevronRight className="h-4 w-4 text-gray-400" />
@@ -525,9 +529,9 @@ export default function QcHistoryTable({
                   </p>
                   <p
                     className="mt-1 font-mono font-semibold text-gray-800 truncate"
-                    title={selectedInspection?.finalBatch.qrId}
+                    title={selectedBatchAttempts[0]?.finalBatch.qrId}
                   >
-                    {selectedInspection?.finalBatch.qrId}
+                    {selectedBatchAttempts[0]?.finalBatch.qrId}
                   </p>
                 </div>
                 <div className="rounded-lg border border-gray-100 bg-gray-50 p-3">
@@ -535,7 +539,7 @@ export default function QcHistoryTable({
                     Batch Number
                   </p>
                   <p className="mt-1 font-semibold text-gray-800">
-                    {selectedInspection?.finalBatch.executionBatch.batchNumber}
+                    {selectedBatchAttempts[0]?.finalBatch.executionBatch.batchNumber}
                   </p>
                 </div>
                 <div className="rounded-lg border border-gray-100 bg-gray-50 p-3">
@@ -544,7 +548,7 @@ export default function QcHistoryTable({
                   </p>
                   <p className="mt-1 font-mono text-gray-800">
                     {
-                      selectedInspection?.finalBatch.executionBatch.execution
+                      selectedBatchAttempts[0]?.finalBatch.executionBatch.execution
                         .executionCode
                     }
                   </p>
@@ -554,7 +558,7 @@ export default function QcHistoryTable({
                     Recipe Code
                   </p>
                   <p className="mt-1 font-semibold text-gray-800">
-                    {selectedInspection?.finalBatch.recipe.recipeCode}
+                    {selectedBatchAttempts[0]?.finalBatch.recipe.recipeCode}
                   </p>
                 </div>
                 <div className="rounded-lg border border-gray-100 bg-gray-50 p-3">
@@ -562,263 +566,275 @@ export default function QcHistoryTable({
                     Recipe Name
                   </p>
                   <p className="mt-1 font-semibold text-gray-800">
-                    {selectedInspection?.finalBatch.recipe.name || 'N/A'}
+                    {selectedBatchAttempts[0]?.finalBatch.recipe.name || 'N/A'}
                   </p>
                 </div>
               </div>
             </section>
 
-            {/* Section 2: Inspection Information */}
-            <section className="rounded-xl border border-gray-200 bg-white p-4 md:p-6">
-              <div className="flex items-center gap-2 mb-3">
-                <ChevronRight className="h-4 w-4 text-gray-400" />
-                <h3 className="text-sm font-semibold text-gray-900 uppercase tracking-wider">
-                  Inspection Information
-                </h3>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="rounded-lg border border-gray-100 bg-gray-50 p-3">
-                  <p className="text-xs font-medium text-gray-500 uppercase tracking-tighter">
-                    Inspection ID
-                  </p>
-                  <p className="mt-1 font-mono font-semibold text-gray-800">
-                    #{selectedInspection?.id}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-gray-100 bg-gray-50 p-3">
-                  <p className="text-xs font-medium text-gray-500 uppercase tracking-tighter">
-                    Inspection Date & Time
-                  </p>
-                  <p className="mt-1 font-semibold text-gray-800">
-                    {new Date(
-                      selectedInspection?.testedAt || Date.now()
-                    ).toLocaleString()}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-gray-100 bg-gray-50 p-3">
-                  <p className="text-xs font-medium text-gray-500 uppercase tracking-tighter">
-                    Overall QC Result
-                  </p>
-                  <p className="mt-1 font-semibold text-gray-800">
-                    {selectedInspection?.isDraft
-                      ? 'Pending completion'
-                      : resultOf(selectedInspection ?? undefined)}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-gray-100 bg-gray-50 p-3">
-                  <p className="text-xs font-medium text-gray-500 uppercase tracking-tighter">
-                    Inspection Type
-                  </p>
-                  <p className="mt-1 font-semibold text-gray-800">
-                    {selectedInspection ? attemptLabel(selectedInspection) : '—'}
-                  </p>
-                </div>
-              </div>
-            </section>
+            {/* Section 2+: One expandable section per inspection attempt */}
+            {selectedBatchAttempts.map((inspection, idx) => {
+              const isDialogExpanded = Boolean(dialogExpanded[idx]);
+              const attemptNum = inspection.attemptNumber ?? idx + 1;
+              const isInitial = attemptNum <= 1;
+              const isDraft = Boolean(inspection.isDraft);
+              const params = inspection.parameters ?? [];
+              const enabledParams = params.filter((p: any) => p.isEnabled !== false);
+              const retestAudits = inspection.retestAudits ?? [];
 
-            {/* Section 3: Test Parameter Details */}
-            <section className="rounded-xl border border-gray-200 bg-white p-4 md:p-6">
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center gap-2">
-                  <ChevronRight className="h-4 w-4 text-gray-400" />
-                  <h3 className="text-sm font-semibold text-gray-900 uppercase tracking-wider">
-                    Test Parameter Details
-                  </h3>
-                </div>
-                <span className="text-xs font-medium text-gray-500">
-                  {(selectedInspection?.parameters ?? []).filter(
-                    (p: any) => p.isEnabled !== false
-                  ).length}{' '}
-                  parameter(s) tested
-                </span>
-              </div>
-              {selectedInspection?.parameters &&
-              selectedInspection.parameters.length > 0 ? (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-gray-200 bg-gray-50/70 text-slate-700">
-                        <th className="px-4 py-3 text-left font-semibold">
-                          Test Parameter
-                        </th>
-                        <th className="px-4 py-3 text-left font-semibold">
-                          Test Method
-                        </th>
-                        <th className="px-4 py-3 text-left font-semibold">
-                          Unit
-                        </th>
-                        <th className="px-4 py-3 text-left font-semibold">
-                          Specification
-                        </th>
-                        <th className="px-4 py-3 text-left font-semibold">
-                          Actual Value
-                        </th>
-                        <th className="px-4 py-3 text-left font-semibold">
-                          Result
-                        </th>
-                        <th className="px-4 py-3 text-left font-semibold">
-                          Uploaded File
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-150">
-                      {selectedInspection.parameters
-                        .filter((p: any) => p.isEnabled !== false)
-                        .map((p: any) => {
-                          const bsParam = p.batchSpecificationParameter;
-                          const target =
-                            p.targetValue ?? bsParam?.targetValue ?? null;
-                          const tolerance = bsParam?.tolerance ?? null;
-                          const unit = p.unit || bsParam?.unit || '';
-                          return (
-                            <tr
-                              key={p.id}
-                              className="hover:bg-gray-50/50 transition-colors"
-                            >
-                              <td className="px-4 py-3 font-medium text-gray-800">
-                                {bsParam?.name || 'N/A'}
-                              </td>
-                              <td className="px-4 py-3 font-mono text-xs text-gray-500">
-                                {p.testMethod || bsParam?.testMethod || '—'}
-                              </td>
-                              <td className="px-4 py-3 text-gray-600">
-                                {unit || '—'}
-                              </td>
-                              <td className="px-4 py-3 text-gray-600">
-                                {p.specificationText ? (
-                                  p.specificationText
-                                ) : target !== null &&
-                                  target !== undefined ? (
-                                  <>
-                                    {target}
-                                    {unit || ''}
-                                    {tolerance !== null &&
-                                    tolerance !== undefined ? (
-                                      <>
-                                        {' ±'}
-                                        {tolerance}
-                                        {bsParam?.toleranceType ===
-                                          'PERCENTAGE' && '%'}
-                                      </>
-                                    ) : null}
-                                  </>
-                                ) : (
-                                  <span className="text-gray-400">—</span>
-                                )}
-                              </td>
-                              <td className="px-4 py-3 font-medium text-gray-800">
-                                {p.actualValue !== null &&
-                                p.actualValue !== undefined &&
-                                p.actualValue !== '' ? (
-                                  <span className="font-mono">
-                                    {p.actualValue}
-                                  </span>
-                                ) : (
-                                  <span className="text-gray-400">—</span>
-                                )}
-                              </td>
-                              <td className="px-4 py-3">
-                                <span
-                                  className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-medium border ${
-                                    p.result === 'PASS'
-                                      ? 'bg-green-100 text-green-800 border-green-200'
-                                      : p.result === 'FAIL'
-                                        ? 'bg-red-100 text-red-800 border-red-200'
-                                        : 'bg-gray-100 text-gray-600 border-gray-200'
-                                  }`}
-                                >
-                                  {p.result || '—'}
-                                </span>
-                              </td>
-                              <td className="px-4 py-3">
-                                {p.files && p.files.length > 0 ? (
-                                  <span
-                                    className="text-xs font-medium text-blue-600 truncate max-w-xs"
-                                    title={p.files[0].fileName}
-                                  >
-                                    {p.files[0].fileName}
-                                  </span>
-                                ) : (
-                                  <span className="text-xs text-gray-400">—</span>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div className="rounded-lg border border-gray-100 bg-gray-50 p-6 text-center">
-                  <p className="text-sm text-gray-500">
-                    No parameter details available.
-                  </p>
-                </div>
-              )}
-            </section>
-
-            {/* Section 4: Retest Information */}
-            {selectedInspection?.retestAudits &&
-              selectedInspection.retestAudits.length > 0 && (
-                <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 md:p-6">
-                  <div className="flex items-center gap-2 mb-3">
-                    <ChevronRight className="h-4 w-4 text-amber-400" />
-                    <h3 className="text-sm font-semibold text-amber-900 uppercase tracking-wider">
-                      Retest Information
-                    </h3>
+              return (
+                <section
+                  key={inspection.id}
+                  className="rounded-xl border border-gray-200 bg-white p-4 md:p-6"
+                >
+                  {/* Expandable header */}
+                  <div
+                    className="flex items-center justify-between mb-3 cursor-pointer"
+                    onClick={() =>
+                      setDialogExpanded((prev) => ({
+                        ...prev,
+                        [idx]: !prev[idx],
+                      }))
+                    }
+                  >
+                    <div className="flex items-center gap-2">
+                      {isDialogExpanded ? (
+                        <ChevronDown className="h-4 w-4 text-gray-400" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4 text-gray-400" />
+                      )}
+                      <h3 className="text-sm font-semibold text-gray-900 uppercase tracking-wider">
+                        {isInitial ? 'Initial Inspection' : `Retest ${attemptNum - 1}`}
+                      </h3>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${statusBadge(
+                          resultOf(inspection),
+                          isDraft
+                        )}`}
+                      >
+                        {isDraft ? 'DRAFT' : resultOf(inspection) || '—'}
+                      </span>
+                      <span className="text-xs font-medium text-gray-500">
+                        {isDialogExpanded ? 'Collapse' : 'Expand details'}
+                      </span>
+                    </div>
                   </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead>
-                        <tr className="border-b border-amber-200 bg-amber-100/50 text-amber-900">
-                          <th className="px-4 py-3 text-left font-semibold">
-                            Date & Time
-                          </th>
-                          <th className="px-4 py-3 text-left font-semibold">
-                            Stage
-                          </th>
-                          <th className="px-4 py-3 text-left font-semibold">
-                            Deviation
-                          </th>
-                          <th className="px-4 py-3 text-left font-semibold">
-                            Reason
-                          </th>
-                          <th className="px-4 py-3 text-left font-semibold">
-                            Action Taken
-                          </th>
-                          <th className="px-4 py-3 text-left font-semibold">
-                            Approved By
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-amber-200">
-                        {selectedInspection.retestAudits.map((audit) => (
-                          <tr key={audit.id}>
-                            <td className="px-4 py-3 font-mono text-xs text-gray-600">
-                              {new Date(audit.dateTime).toLocaleString()}
-                            </td>
-                            <td className="px-4 py-3 text-gray-800">
-                              {audit.stage}
-                            </td>
-                            <td className="px-4 py-3 text-gray-600">
-                              {audit.deviation}
-                            </td>
-                            <td className="px-4 py-3 text-gray-600">
-                              {audit.reason}
-                            </td>
-                            <td className="px-4 py-3 text-gray-600">
-                              {audit.actionTaken}
-                            </td>
-                            <td className="px-4 py-3 font-medium text-gray-800">
-                              {audit.approvedBy}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+
+                  {isDialogExpanded && (
+                    <div className="space-y-4">
+                      {/* Inspection Information */}
+                      <section className="rounded-xl border border-gray-100 bg-gray-50 p-4">
+                        <div className="flex items-center gap-2 mb-3">
+                          <FileText className="h-4 w-4 text-gray-500" />
+                          <h4 className="text-sm font-semibold text-gray-700 uppercase tracking-wider">
+                            Inspection Information
+                          </h4>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                          <div className="rounded-lg border border-gray-100 bg-white p-3">
+                            <p className="text-xs font-medium text-gray-500 uppercase tracking-tighter">
+                              Inspection ID
+                            </p>
+                            <p className="mt-1 font-mono font-semibold text-gray-800">
+                              #{inspection.id}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-gray-100 bg-white p-3">
+                            <p className="text-xs font-medium text-gray-500 uppercase tracking-tighter">
+                              Inspection Date & Time
+                            </p>
+                            <p className="mt-1 font-semibold text-gray-800">
+                              {new Date(
+                                inspection.testedAt || Date.now()
+                              ).toLocaleString()}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-gray-100 bg-white p-3">
+                            <p className="text-xs font-medium text-gray-500 uppercase tracking-tighter">
+                              Overall QC Result
+                            </p>
+                            <p className="mt-1 font-semibold text-gray-800">
+                              {isDraft ? 'Pending completion' : resultOf(inspection) || '–'}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-gray-100 bg-white p-3">
+                            <p className="text-xs font-medium text-gray-500 uppercase tracking-tighter">
+                              Inspection Type
+                            </p>
+                            <p className="mt-1 font-semibold text-gray-800">
+                              {attemptLabel(inspection)}
+                            </p>
+                          </div>
+                        </div>
+                      </section>
+
+                      {/* Test Parameter Details */}
+                      <section className="rounded-xl border border-gray-100 bg-white p-4">
+                        <div className="flex items-center justify-between mb-3">
+                          <div className="flex items-center gap-2">
+                            <FileText className="h-4 w-4 text-gray-500" />
+                            <h4 className="text-sm font-semibold text-gray-700 uppercase tracking-wider">
+                              Test Parameter Details
+                            </h4>
+                          </div>
+                          <span className="text-xs font-medium text-gray-500">
+                            {enabledParams.length} parameter(s) tested
+                          </span>
+                        </div>
+                        {enabledParams.length > 0 ? (
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-sm">
+                              <thead>
+                                <tr className="border-b border-gray-200 bg-gray-50/70 text-slate-700">
+                                  <th className="px-4 py-3 text-left font-semibold">Test Parameter</th>
+                                  <th className="px-4 py-3 text-left font-semibold">Test Method</th>
+                                  <th className="px-4 py-3 text-left font-semibold">Unit</th>
+                                  <th className="px-4 py-3 text-left font-semibold">Specification</th>
+                                  <th className="px-4 py-3 text-left font-semibold">Actual Value</th>
+                                  <th className="px-4 py-3 text-left font-semibold">Result</th>
+                                  <th className="px-4 py-3 text-left font-semibold">Uploaded File</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-gray-150">
+                                {enabledParams.map((p: any) => {
+                                  const bsParam = p.batchSpecificationParameter;
+                                  const target =
+                                    p.targetValue ?? bsParam?.targetValue ?? null;
+                                  const tolerance = bsParam?.tolerance ?? null;
+                                  const unit = p.unit || bsParam?.unit || '';
+                                  return (
+                                    <tr
+                                      key={p.id}
+                                      className="hover:bg-gray-50/50 transition-colors"
+                                    >
+                                      <td className="px-4 py-3 font-medium text-gray-800">
+                                        {bsParam?.name || 'N/A'}
+                                      </td>
+                                      <td className="px-4 py-3 font-mono text-xs text-gray-500">
+                                        {p.testMethod || bsParam?.testMethod || '—'}
+                                      </td>
+                                      <td className="px-4 py-3 text-gray-600">
+                                        {unit || '—'}
+                                      </td>
+                                      <td className="px-4 py-3 text-gray-600">
+                                        {p.specificationText ? (
+                                          p.specificationText
+                                        ) : target !== null &&
+                                          target !== undefined ? (
+                                          <>
+                                            {target}
+                                            {unit || ''}
+                                            {tolerance !== null &&
+                                            tolerance !== undefined ? (
+                                              <>
+                                                {' ±'}
+                                                {tolerance}
+                                                {bsParam?.toleranceType ===
+                                                  'PERCENTAGE' && '%'}
+                                              </>
+                                            ) : null}
+                                          </>
+                                        ) : (
+                                          <span className="text-gray-400">—</span>
+                                        )}
+                                      </td>
+                                      <td className="px-4 py-3 font-medium text-gray-800">
+                                        {p.actualValue !== null &&
+                                        p.actualValue !== undefined &&
+                                        p.actualValue !== '' ? (
+                                          <span className="font-mono">
+                                            {p.actualValue}
+                                          </span>
+                                        ) : (
+                                          <span className="text-gray-400">—</span>
+                                        )}
+                                      </td>
+                                      <td className="px-4 py-3">
+                                        <span
+                                          className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-medium border ${
+                                            p.result === 'PASS'
+                                              ? 'bg-green-100 text-green-800 border-green-200'
+                                              : p.result === 'FAIL'
+                                                ? 'bg-red-100 text-red-800 border-red-200'
+                                                : 'bg-gray-100 text-gray-600 border-gray-200'
+                                          }`}
+                                        >
+                                          {p.result || '—'}
+                                        </span>
+                                      </td>
+                                      <td className="px-4 py-3">
+                                        {p.files && p.files.length > 0 ? (
+                                          <span
+                                            className="text-xs font-medium text-blue-600 truncate max-w-xs"
+                                            title={p.files[0].fileName}
+                                          >
+                                            {p.files[0].fileName}
+                                          </span>
+                                        ) : (
+                                          <span className="text-xs text-gray-400">—</span>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        ) : (
+                          <div className="rounded-lg border border-gray-100 bg-gray-50 p-6 text-center">
+                            <p className="text-sm text-gray-500">
+                              No parameter details available.
+                            </p>
+                          </div>
+                        )}
+                      </section>
+
+                      {/* Retest Information */}
+                      {retestAudits.length > 0 && (
+                        <section className="rounded-xl border border-amber-200 bg-amber-50 p-4">
+                          <div className="flex items-center gap-2 mb-3">
+                            <FileText className="h-4 w-4 text-amber-500" />
+                            <h4 className="text-sm font-semibold text-amber-700 uppercase tracking-wider">
+                              Retest Information
+                            </h4>
+                          </div>
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-sm">
+                              <thead>
+                                <tr className="border-b border-amber-200 bg-amber-100/50 text-amber-900">
+                                  <th className="px-4 py-3 text-left font-semibold">Date & Time</th>
+                                  <th className="px-4 py-3 text-left font-semibold">Stage</th>
+                                  <th className="px-4 py-3 text-left font-semibold">Deviation</th>
+                                  <th className="px-4 py-3 text-left font-semibold">Reason</th>
+                                  <th className="px-4 py-3 text-left font-semibold">Action Taken</th>
+                                  <th className="px-4 py-3 text-left font-semibold">Approved By</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-amber-200">
+                                {retestAudits.map((audit) => (
+                                  <tr key={audit.id}>
+                                    <td className="px-4 py-3 font-mono text-xs text-gray-600">
+                                      {new Date(audit.dateTime).toLocaleString()}
+                                    </td>
+                                    <td className="px-4 py-3 text-gray-800">{audit.stage}</td>
+                                    <td className="px-4 py-3 text-gray-600">{audit.deviation}</td>
+                                    <td className="px-4 py-3 text-gray-600">{audit.reason}</td>
+                                    <td className="px-4 py-3 text-gray-600">{audit.actionTaken}</td>
+                                    <td className="px-4 py-3 font-medium text-gray-800">{audit.approvedBy}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </section>
+                      )}
+                    </div>
+                  )}
                 </section>
-              )}
+              );
+            })}
           </div>
 
           <DialogFooter className="border-t border-gray-100 pt-4">
