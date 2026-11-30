@@ -4,8 +4,11 @@ import PDFDocument from 'pdfkit';
 import { PassThrough } from 'stream';
 
 import type {
+  ReportBarSeries,
+  ReportChart,
   ReportFormat,
   ReportPayload,
+  ReportPieDatum,
   ReportTable,
 } from './export.types';
 
@@ -14,6 +17,20 @@ const HEADER_BG_PDF = '#1e3a8a';
 const ACCENT_BG_PDF = '#2563eb';
 const STRIPE_BG_PDF = '#f8fafc';
 const BORDER_PDF = '#e5e7eb';
+
+/** Colour palette shared by bar and pie charts. */
+const CHART_PALETTE = [
+  '#2563eb',
+  '#f97316',
+  '#10b981',
+  '#8b5cf6',
+  '#ef4444',
+  '#14b8a6',
+  '#eab308',
+  '#ec4899',
+  '#0ea5e9',
+  '#84cc16',
+];
 
 /** Strip characters the built-in PDF fonts cannot render. */
 function pdfSafe(value: any): string {
@@ -40,6 +57,35 @@ function displayValue(value: any): string {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+const NICE_STEPS = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+
+/** Round a value up to a "nice" axis maximum so gridlines land on readable numbers. */
+function niceMax(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 1;
+  const exponent = Math.floor(Math.log10(value));
+  const base = Math.pow(10, exponent);
+  const fraction = value / base;
+  for (const step of NICE_STEPS) {
+    if (fraction <= step + 1e-9) return step * base;
+  }
+  return 10 * base;
+}
+
+function trimNumber(value: number): string {
+  return Number.isInteger(value) ? String(value) : String(Math.round(value * 10) / 10);
+}
+
+/** Compact axis labels: 1_500 -> "1.5k", 2_000_000 -> "2M". */
+function formatCompact(value: number): string {
+  if (!Number.isFinite(value)) return '';
+  const abs = Math.abs(value);
+  if (abs >= 1_000_000) return `${trimNumber(value / 1_000_000)}M`;
+  if (abs >= 1_000) return `${trimNumber(value / 1_000)}k`;
+  if (abs >= 10) return String(Math.round(value));
+  if (abs >= 1) return trimNumber(Math.round(value * 10) / 10);
+  return trimNumber(Math.round(value * 100) / 100);
 }
 
 @Injectable()
@@ -334,9 +380,16 @@ export class ExportService {
       y = this.drawPdfKpis(doc, report.kpis, left, contentWidth, y);
     }
 
+    // Charts / graphs
+    if (report.charts && report.charts.length > 0) {
+      y = this.drawPdfCharts(doc, report.charts, left, contentWidth, y, pageBottom, report.title);
+    }
+
     // Tables
     for (const table of report.tables) {
-      if (y > pageBottom - 70) {
+      // Keep at least a few rows on the page so a table never starts with a
+      // stranded header at the very bottom.
+      if (y > pageBottom - 110) {
         doc.addPage();
         y = doc.page.margins.top;
         y = this.drawPdfRunningHeader(doc, report.title, left, contentWidth, y);
@@ -413,6 +466,357 @@ export class ExportService {
     });
 
     return y + rows * (cardHeight + gap) + 4;
+  }
+
+  // ---------------------------------------------------------------------------
+  // PDF charts
+  // ---------------------------------------------------------------------------
+  private drawPdfCharts(
+    doc: PDFKit.PDFDocument,
+    charts: ReportChart[],
+    left: number,
+    contentWidth: number,
+    startY: number,
+    pageBottom: number,
+    reportTitle: string
+  ): number {
+    if (charts.length === 0) return startY;
+
+    const gap = 12;
+    const cols = charts.length === 1 ? 1 : 2;
+    const cardWidth = (contentWidth - gap * (cols - 1)) / cols;
+    const cardHeight = 200;
+    const rowHeight = cardHeight + gap;
+
+    let y = startY + 6;
+    const sectionTitle = (continued: boolean) => {
+      doc
+        .fillColor(HEADER_BG_PDF)
+        .font('Helvetica-Bold')
+        .fontSize(11)
+        .text(
+          pdfSafe(continued ? 'Charts & Graphs (continued)' : 'Charts & Graphs'),
+          left,
+          y,
+          { width: contentWidth }
+        );
+      y += 16;
+    };
+
+    if (y + 16 + rowHeight > pageBottom) {
+      doc.addPage();
+      y = doc.page.margins.top;
+      y = this.drawPdfRunningHeader(doc, reportTitle, left, contentWidth, y);
+    }
+    sectionTitle(false);
+
+    charts.forEach((chart, index) => {
+      const col = index % cols;
+      if (col === 0 && index > 0) {
+        y += rowHeight;
+        if (y + rowHeight > pageBottom) {
+          doc.addPage();
+          y = doc.page.margins.top;
+          y = this.drawPdfRunningHeader(doc, reportTitle, left, contentWidth, y);
+          sectionTitle(true);
+        }
+      }
+      const x = left + col * (cardWidth + gap);
+      this.drawPdfChartCard(doc, chart, x, y, cardWidth, cardHeight);
+    });
+
+    y += cardHeight + 12;
+
+    // Restore text state for subsequent tables.
+    doc.fillColor('#000000').font('Helvetica').fontSize(8);
+    return y;
+  }
+
+  private drawPdfChartCard(
+    doc: PDFKit.PDFDocument,
+    chart: ReportChart,
+    x: number,
+    y: number,
+    width: number,
+    height: number
+  ) {
+    doc.roundedRect(x, y, width, height, 8).fillAndStroke('#ffffff', '#e2e8f0');
+
+    doc
+      .fillColor('#0f172a')
+      .font('Helvetica-Bold')
+      .fontSize(10)
+      .text(pdfSafe(chart.title), x + 12, y + 10, {
+        width: width - 24,
+        ellipsis: true,
+      });
+
+    if (chart.note) {
+      doc
+        .fillColor('#64748b')
+        .font('Helvetica-Oblique')
+        .fontSize(7.5)
+        .text(pdfSafe(chart.note), x + 12, y + 23, {
+          width: width - 24,
+          ellipsis: true,
+        });
+    }
+
+    const plotTop = y + (chart.note ? 38 : 30);
+    const plotHeight = Math.max(height - (plotTop - y) - 12, 20);
+    const plotX = x + 12;
+    const plotWidth = width - 24;
+
+    if (chart.type === 'bar') {
+      this.drawBarChart(doc, plotX, plotTop, plotWidth, plotHeight, chart.categories, chart.series);
+    } else {
+      this.drawPieChart(doc, plotX, plotTop, plotWidth, plotHeight, chart.data);
+    }
+  }
+
+  private drawBarChart(
+    doc: PDFKit.PDFDocument,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    categories: string[],
+    series: ReportBarSeries[]
+  ) {
+    if (categories.length === 0 || series.length === 0) {
+      this.drawChartEmpty(doc, x, y, width, height);
+      return;
+    }
+
+    // Legend
+    let lx = x;
+    series.forEach((s, index) => {
+      const color = s.color ?? CHART_PALETTE[index % CHART_PALETTE.length];
+      const label = this.fitText(doc, pdfSafe(s.name), 96, 'Helvetica', 7.5);
+      const labelWidth = doc.widthOfString(label);
+      if (lx + 8 + 4 + labelWidth > x + width) return;
+      doc.rect(lx, y + 1, 8, 8).fill(color);
+      doc
+        .fillColor('#334155')
+        .font('Helvetica')
+        .fontSize(7.5)
+        .text(label, lx + 11, y, { lineBreak: false });
+      lx += 11 + labelWidth + 14;
+    });
+
+    const plotTop = y + 14;
+    const axisLeft = x + 34;
+    const axisBottom = y + height - 15;
+    const plotWidth = width - 34;
+    const plotHeight = axisBottom - plotTop;
+    if (plotWidth <= 0 || plotHeight <= 0) return;
+
+    const maxValue = Math.max(
+      0,
+      ...series.flatMap((s) => s.values.filter((v) => Number.isFinite(v)))
+    );
+    const scaleMax = niceMax(maxValue || 1);
+
+    // Gridlines + value labels
+    const gridLines = 5;
+    for (let g = 0; g <= gridLines; g += 1) {
+      const gy = axisBottom - (plotHeight * g) / gridLines;
+      const value = (scaleMax * g) / gridLines;
+      doc
+        .moveTo(axisLeft, gy)
+        .lineTo(axisLeft + plotWidth, gy)
+        .lineWidth(0.4)
+        .strokeColor(g === 0 ? '#cbd5e1' : '#eef2f7')
+        .stroke();
+      doc
+        .fillColor('#94a3b8')
+        .font('Helvetica')
+        .fontSize(6.5)
+        .text(formatCompact(value), x, gy - 4, { width: 30, align: 'right', lineBreak: false });
+    }
+
+    // Y axis line
+    doc
+      .moveTo(axisLeft, plotTop)
+      .lineTo(axisLeft, axisBottom)
+      .lineWidth(0.6)
+      .strokeColor('#cbd5e1')
+      .stroke();
+
+    // Bars
+    const groupCount = categories.length;
+    const groupWidth = plotWidth / groupCount;
+    const innerPad = Math.min(groupWidth * 0.16, 9);
+    const barArea = Math.max(groupWidth - innerPad * 2, 4);
+    const barGap = 1.5;
+    const barWidth = Math.max(
+      Math.min(barArea / series.length - barGap, 28),
+      1.5
+    );
+    const groupBarsWidth =
+      series.length * barWidth + (series.length - 1) * barGap;
+
+    categories.forEach((cat, ci) => {
+      const groupX = axisLeft + ci * groupWidth + innerPad;
+      const barStartX = groupX + Math.max((barArea - groupBarsWidth) / 2, 0);
+      series.forEach((s, si) => {
+        const raw = s.values[ci];
+        const value = Number.isFinite(raw) ? Math.max(0, raw) : 0;
+        const barHeight = scaleMax > 0 ? (value / scaleMax) * plotHeight : 0;
+        if (barHeight <= 0) return;
+        const bx = barStartX + si * (barWidth + barGap);
+        doc
+          .rect(bx, axisBottom - barHeight, barWidth, barHeight)
+          .fill(s.color ?? CHART_PALETTE[si % CHART_PALETTE.length]);
+      });
+
+      const label = this.fitText(doc, pdfSafe(cat), groupWidth - 2, 'Helvetica', 6.5);
+      doc
+        .fillColor('#64748b')
+        .font('Helvetica')
+        .fontSize(6.5)
+        .text(label, axisLeft + ci * groupWidth, axisBottom + 4, {
+          width: groupWidth,
+          align: 'center',
+          lineBreak: false,
+        });
+    });
+  }
+
+  private drawPieChart(
+    doc: PDFKit.PDFDocument,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    data: ReportPieDatum[]
+  ) {
+    const valid = (data ?? []).filter((d) => Number.isFinite(d.value) && d.value > 0);
+    if (valid.length === 0) {
+      this.drawChartEmpty(doc, x, y, width, height);
+      return;
+    }
+
+    // Keep the chart readable: top 7 slices + "Other".
+    let items: ReportPieDatum[] = [...valid].sort((a, b) => b.value - a.value);
+    if (items.length > 8) {
+      const rest = items.slice(7).reduce((sum, d) => sum + d.value, 0);
+      items = [...items.slice(0, 7), { label: 'Other', value: rest }];
+    }
+
+    const total = items.reduce((sum, d) => sum + d.value, 0);
+    const radius = Math.max(Math.min(height, width * 0.42) / 2 - 2, 10);
+    const cx = x + radius + 6;
+    const cy = y + height / 2;
+
+    if (items.length === 1) {
+      doc.circle(cx, cy, radius).fill(this.chartColor(items[0], 0));
+    } else {
+      // `arc` is supported by PDFKit at runtime but missing from its typings.
+      const pathDoc = doc as unknown as {
+        moveTo(x: number, y: number): void;
+        arc(x: number, y: number, r: number, start: number, end: number, ccw?: boolean): void;
+      };
+      let angle = -Math.PI / 2;
+      items.forEach((datum, index) => {
+        const sweep = (datum.value / total) * Math.PI * 2;
+        pathDoc.moveTo(cx, cy);
+        pathDoc.arc(cx, cy, radius, angle, angle + sweep, false);
+        doc.closePath().fill(this.chartColor(datum, index));
+        angle += sweep;
+      });
+    }
+
+    // Donut hole + total
+    const hole = radius * 0.55;
+    doc.circle(cx, cy, hole).fill('#ffffff');
+    doc
+      .fillColor('#0f172a')
+      .font('Helvetica-Bold')
+      .fontSize(9)
+      .text(formatCompact(total), cx - hole, cy - 12, {
+        width: hole * 2,
+        align: 'center',
+        lineBreak: false,
+      });
+    doc
+      .fillColor('#94a3b8')
+      .font('Helvetica')
+      .fontSize(6)
+      .text('TOTAL', cx - hole, cy + 1, {
+        width: hole * 2,
+        align: 'center',
+        lineBreak: false,
+      });
+
+    // Legend
+    const legendX = cx + radius + 16;
+    const legendWidth = x + width - legendX;
+    if (legendWidth <= 20) return;
+
+    const rowHeight = Math.min(15, height / Math.max(items.length, 1));
+    let ly = y + Math.max(2, (height - items.length * rowHeight) / 2);
+    items.forEach((datum, index) => {
+      if (ly + rowHeight > y + height + 0.5) return;
+      doc.rect(legendX, ly + 2.5, 8, 8).fill(this.chartColor(datum, index));
+      const percent = ((datum.value / total) * 100).toFixed(1);
+      const label = this.fitText(
+        doc,
+        pdfSafe(datum.label),
+        legendWidth - 58,
+        'Helvetica',
+        7
+      );
+      doc
+        .fillColor('#334155')
+        .font('Helvetica')
+        .fontSize(7)
+        .text(`${label}  ${formatCompact(datum.value)} (${percent}%)`, legendX + 12, ly, {
+          width: legendWidth - 12,
+          lineBreak: false,
+        });
+      ly += rowHeight;
+    });
+  }
+
+  private drawChartEmpty(
+    doc: PDFKit.PDFDocument,
+    x: number,
+    y: number,
+    width: number,
+    height: number
+  ) {
+    doc
+      .fillColor('#9ca3af')
+      .font('Helvetica-Oblique')
+      .fontSize(8)
+      .text('No data available for the current selection.', x, y + height / 2 - 5, {
+        width,
+        align: 'center',
+      });
+  }
+
+  private chartColor(datum: ReportPieDatum | ReportBarSeries, index: number): string {
+    return datum.color ?? CHART_PALETTE[index % CHART_PALETTE.length];
+  }
+
+  /** Truncate text with an ellipsis so it fits the given width at the given font. */
+  private fitText(
+    doc: PDFKit.PDFDocument,
+    text: string,
+    maxWidth: number,
+    fontName: string,
+    fontSize: number
+  ): string {
+    doc.font(fontName).fontSize(fontSize);
+    if (doc.widthOfString(text) <= maxWidth) return text;
+    const ellipsis = '...';
+    const ellipsisWidth = doc.widthOfString(ellipsis);
+    let trimmed = text;
+    while (trimmed.length > 0 && doc.widthOfString(trimmed) + ellipsisWidth > maxWidth) {
+      trimmed = trimmed.slice(0, -1);
+    }
+    return trimmed.length > 0 ? `${trimmed}${ellipsis}` : '';
   }
 
   private drawPdfTable(

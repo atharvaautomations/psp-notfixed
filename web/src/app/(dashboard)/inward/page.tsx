@@ -333,6 +333,30 @@ export default function InwardPage() {
         `Sort: ${filters.sort === 'asc' ? 'Oldest first' : 'Newest first'}`,
       ],
       kpis,
+      charts: [
+        {
+          type: 'bar',
+          title: 'Top Suppliers by Quantity',
+          note: 'Highest inward volumes',
+          categories: supplierChartData.map((row) => row.name),
+          series: [
+            {
+              name: 'Quantity',
+              color: '#2563eb',
+              values: supplierChartData.map((row) => row.quantity ?? 0),
+            },
+          ],
+        },
+        {
+          type: 'pie',
+          title: 'Total Material Quantity',
+          note: 'Share of inward quantity by material',
+          data: materialChartData.map((row) => ({
+            label: row.name,
+            value: row.value ?? 0,
+          })),
+        },
+      ],
       tables: [
         {
           title: 'Top Suppliers by Quantity',

@@ -162,6 +162,45 @@ export default function Index() {
         `Unit: ${unitFilter === 'All Units' ? 'All Units' : UNIT_LABELS[unitFilter]}`,
       ],
       kpis,
+      charts: [
+        {
+          type: 'bar',
+          title: 'Inward vs Outward Trend',
+          note: 'Monthly movement totals',
+          categories: trend.map((item) => item.month),
+          series: [
+            {
+              name: 'Inward',
+              color: '#2563eb',
+              values: trend.map((item) => item.inward ?? 0),
+            },
+            {
+              name: 'Outward',
+              color: '#f97316',
+              values: trend.map((item) => item.outward ?? 0),
+            },
+          ],
+        },
+        unitFilter === 'All Units'
+          ? {
+              type: 'pie',
+              title: 'Current Stock by Unit',
+              note: 'Stock split across measurement units',
+              data: DISPLAY_UNITS.map((unit) => ({
+                label: UNIT_LABELS[unit],
+                value: byUnitValues?.[unit]?.currentStock ?? 0,
+              })),
+            }
+          : {
+              type: 'pie',
+              title: `Top Materials by Stock (${UNIT_LABELS[unitFilter]})`,
+              note: 'Highest stock holding materials',
+              data: topMaterials.slice(0, 8).map((mat) => ({
+                label: mat.materialName,
+                value: mat.quantity ?? 0,
+              })),
+            },
+      ],
       tables: [
         {
           title: 'Recent Activity',

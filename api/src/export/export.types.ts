@@ -21,11 +21,41 @@ export interface ReportKpi {
   hint?: string;
 }
 
+export interface ReportBarSeries {
+  name: string;
+  color?: string;
+  values: number[];
+}
+
+export interface ReportBarChart {
+  type: 'bar';
+  title: string;
+  categories: string[];
+  series: ReportBarSeries[];
+  note?: string;
+}
+
+export interface ReportPieDatum {
+  label: string;
+  value: number;
+  color?: string;
+}
+
+export interface ReportPieChart {
+  type: 'pie';
+  title: string;
+  data: ReportPieDatum[];
+  note?: string;
+}
+
+export type ReportChart = ReportBarChart | ReportPieChart;
+
 export interface ReportPayload {
   title: string;
   subtitle?: string;
   filters?: string[];
   kpis?: ReportKpi[];
+  charts?: ReportChart[];
   tables: ReportTable[];
   fileName?: string;
   format?: ReportFormat;

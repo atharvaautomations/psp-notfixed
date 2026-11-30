@@ -21,11 +21,41 @@ export interface ExportKpi {
   hint?: string;
 }
 
+export interface ExportBarSeries {
+  name: string;
+  color?: string;
+  values: number[];
+}
+
+export interface ExportBarChart {
+  type: 'bar';
+  title: string;
+  categories: string[];
+  series: ExportBarSeries[];
+  note?: string;
+}
+
+export interface ExportPieDatum {
+  label: string;
+  value: number;
+  color?: string;
+}
+
+export interface ExportPieChart {
+  type: 'pie';
+  title: string;
+  data: ExportPieDatum[];
+  note?: string;
+}
+
+export type ExportChart = ExportBarChart | ExportPieChart;
+
 export interface ExportReport {
   title: string;
   subtitle?: string;
   filters?: string[];
   kpis?: ExportKpi[];
+  charts?: ExportChart[];
   tables: ExportTable[];
   fileName?: string;
 }

@@ -337,6 +337,47 @@ export default function InventoryDashboard() {
         `Unit: ${unitFilter === 'All Units' ? 'All Units' : UNIT_LABELS[unitFilter]}`,
       ],
       kpis,
+      charts: [
+        {
+          type: 'bar',
+          title: 'Inward vs Outward Trend',
+          note: 'Monthly movement totals',
+          categories: trend.map((item) => item.month),
+          series: [
+            {
+              name: 'Inward',
+              color: '#2563eb',
+              values: trend.map((item) => item.inward ?? 0),
+            },
+            {
+              name: 'Outward',
+              color: '#f97316',
+              values: trend.map((item) => item.outward ?? 0),
+            },
+          ],
+        },
+        ...(unitFilter === 'All Units'
+          ? DISPLAY_UNITS.map((unit) => ({
+              type: 'pie' as const,
+              title: `Top Stock Materials (${UNIT_LABELS[unit]})`,
+              note: 'Highest stock holdings',
+              data: topByUnit[unit].map((material) => ({
+                label: material.materialName,
+                value: material.currentStock ?? 0,
+              })),
+            }))
+          : [
+              {
+                type: 'pie' as const,
+                title: `Top Stock Materials (${UNIT_LABELS[unitFilter]})`,
+                note: 'Highest stock holdings',
+                data: selectedUnitTopMaterials.map((material) => ({
+                  label: material.materialName,
+                  value: material.quantity ?? 0,
+                })),
+              },
+            ]),
+      ],
       tables: [
         {
           title: 'Inward vs Outward Trend',
