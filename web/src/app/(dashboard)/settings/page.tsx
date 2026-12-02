@@ -19,9 +19,10 @@ export default function SettingsPage() {
 
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
   const isAdmin = user?.role === 'ADMIN';
+  const canManageSettings = isSuperAdmin || isAdmin;
 
   const { data: settings = [], isLoading: settingsLoading } =
-    useSystemSettings(isSuperAdmin);
+    useSystemSettings(canManageSettings);
   const updateSetting = useUpdateSystemSetting();
 
   const retestLimitSetting = settings.find((s) => s.key === 'QC_RETEST_LIMIT');
@@ -104,8 +105,8 @@ export default function SettingsPage() {
           </Link>
         )}
 
-        {/* Retest limit: Super Admin only */}
-        {isSuperAdmin && (
+        {/* Retest limit: Super Admin + Admin */}
+        {canManageSettings && (
             <Card className="border border-gray-200 p-6 bg-white shadow-sm">
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center gap-3">

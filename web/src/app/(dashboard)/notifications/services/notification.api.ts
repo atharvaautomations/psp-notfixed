@@ -44,6 +44,21 @@ export interface NotificationResponse {
   totalPages: number;
 }
 
+export interface NotificationFilterOptions {
+  modules: string[];
+  types: string[];
+  severities: string[];
+}
+
+export interface NotificationStats {
+  total: number;
+  unread: number;
+  read: number;
+  today: number;
+  critical: number;
+  bySeverity: Record<string, number>;
+}
+
 export interface CreateNotificationDto {
   title: string;
   message: string;
@@ -73,7 +88,13 @@ export const notificationApi = {
   getUnread: () => api.get<Notification[]>('/notifications/unread'),
   getRecent: () => api.get<Notification[]>('/notifications/recent'),
   getCount: () => api.get<{ count: number }>('/notifications/count'),
+  getFilterOptions: () =>
+    api.get<NotificationFilterOptions>('/notifications/filter-options'),
+  getStats: () => api.get<NotificationStats>('/notifications/stats'),
   markAsRead: (id: number) => api.patch(`/notifications/${id}/read`),
+  markAsUnread: (id: number) => api.patch(`/notifications/${id}/unread`),
   markAllAsRead: () => api.post('/notifications/read-all'),
+  remove: (id: number) => api.delete(`/notifications/${id}`),
+  removeRead: () => api.delete('/notifications/read'),
   create: (data: CreateNotificationDto) => api.post('/notifications', data),
 };

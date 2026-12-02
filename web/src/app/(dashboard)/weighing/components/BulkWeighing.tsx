@@ -203,7 +203,9 @@ export function BulkWeighing() {
 
       toast({
         title: 'Execution deleted',
-        description: `Execution "${deleteTarget.executionNumber}" has been deleted.`,
+        description: deleteTarget?.scheduledDate
+          ? `Execution "${deleteTarget.executionNumber}" and its schedule have been deleted.`
+          : `Execution "${deleteTarget.executionNumber}" has been deleted.`,
       });
 
       setConfirmDelete(false);
@@ -411,10 +413,26 @@ export function BulkWeighing() {
             <DialogTitle>Delete Execution</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
-            <p>
-              Are you sure you want to delete execution{" "}
-              <strong>{deleteTarget?.executionNumber}</strong>? This action cannot be undone.
-            </p>
+            {deleteTarget?.scheduledDate ? (
+              <>
+                <p className="bg-amber-50 border border-amber-100 rounded p-3">
+                  This execution is already scheduled for{" "}
+                  <strong>{deleteTarget.scheduledDate}</strong>. Deleting it will
+                  also remove its schedule.
+                </p>
+                <p>
+                  Are you sure you want to delete execution{" "}
+                  <strong>{deleteTarget.executionNumber}</strong>? This action
+                  cannot be undone.
+                </p>
+              </>
+            ) : (
+              <p>
+                Are you sure you want to delete execution{" "}
+                <strong>{deleteTarget?.executionNumber}</strong>? This action
+                cannot be undone.
+              </p>
+            )}
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setConfirmDelete(false)}>

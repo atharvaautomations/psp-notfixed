@@ -18,6 +18,7 @@ interface CreateNotificationData {
 
 interface FindAllOptions {
   userId?: number;
+  includeAll?: boolean;
   isRead?: boolean;
   type?: NotificationType;
   module?: string;
@@ -35,6 +36,21 @@ export class NotificationService {
   private readonly logger = new Logger(NotificationService.name);
 
   constructor(private readonly prisma: PrismaService) {}
+
+  /**
+   * A user sees notifications addressed to them plus system-wide ones that
+   * have no owner (userId = null).
+   */
+  private userScope(
+    userId?: number,
+    includeAll = false
+  ): Prisma.NotificationWhereInput[] {
+    if (includeAll || !userId) {
+      return [];
+    }
+
+    return [{ OR: [{ userId }, { userId: null }] }];
+  }
 
   async create(data: CreateNotificationData) {
     try {
@@ -86,13 +102,22 @@ export class NotificationService {
   }
 
   async findAll(options: FindAllOptions = {}) {
-    const { userId, isRead, type, module, severity, search, fromDate, toDate, sort = 'desc', page = 1, limit = 50 } = options;
+    const {
+      userId,
+      isRead,
+      type,
+      module,
+      severity,
+      search,
+      fromDate,
+      toDate,
+      sort = 'desc',
+      page = 1,
+      limit = 20,
+      includeAll = false,
+    } = options;
 
     const where: Prisma.NotificationWhereInput = {};
-
-    if (userId) {
-      where.userId = userId;
-    }
 
     if (isRead !== undefined) {
       where.isRead = isRead;
@@ -121,18 +146,30 @@ export class NotificationService {
     }
 
     if (fromDate || toDate) {
-      where.createdAt = {};
+      const createdAt: Prisma.DateTimeFilter = {};
+
       if (fromDate) {
-        where.createdAt.gte = fromDate;
+        createdAt.gte = fromDate;
       }
+
       if (toDate) {
         const to = new Date(toDate);
         to.setHours(23, 59, 59, 999);
-        where.createdAt.lte = to;
+        createdAt.lte = to;
       }
+
+      where.createdAt = createdAt;
     }
 
-    const skip = (page - 1) * limit;
+    const scopes = this.userScope(userId, includeAll);
+
+    if (scopes.length > 0) {
+      where.AND = scopes;
+    }
+
+    const safePage = Math.max(1, page);
+    const safeLimit = Math.max(1, limit);
+    const skip = (safePage - 1) * safeLimit;
 
     const [notifications, total] = await this.prisma.$transaction([
       this.prisma.notification.findMany({
@@ -150,21 +187,67 @@ export class NotificationService {
           createdAt: sort,
         },
         skip,
-        take: limit,
+        take: safeLimit,
       }),
       this.prisma.notification.count({ where }),
     ]);
 
-    return { notifications, total, page, limit, totalPages: Math.ceil(total / limit) };
+    return {
+      notifications,
+      total,
+      page: safePage,
+      limit: safeLimit,
+      totalPages: Math.ceil(total / safeLimit),
+    };
   }
 
-  async findUnread(userId?: number) {
-    const where: any = {
+  async getFilterOptions(userId?: number, includeAll = false) {
+    const where: Prisma.NotificationWhereInput = {};
+    const scopes = this.userScope(userId, includeAll);
+
+    if (scopes.length > 0) {
+      where.AND = scopes;
+    }
+
+    const [modules, types, severities] = await Promise.all([
+      this.prisma.notification.findMany({
+        where,
+        distinct: ['module'],
+        select: { module: true },
+        orderBy: { module: 'asc' },
+      }),
+      this.prisma.notification.findMany({
+        where,
+        distinct: ['type'],
+        select: { type: true },
+        orderBy: { type: 'asc' },
+      }),
+      this.prisma.notification.findMany({
+        where,
+        distinct: ['severity'],
+        select: { severity: true },
+        orderBy: { severity: 'asc' },
+      }),
+    ]);
+
+    return {
+      modules: modules.map((item) => item.module).filter(Boolean) as string[],
+      types: types.map((item) => item.type).filter(Boolean) as string[],
+      severities: severities
+        .map((item) => item.severity)
+        .filter(Boolean) as string[],
+    };
+  }
+
+  async findUnread(userId?: number, includeAll = false) {
+    const where: Prisma.NotificationWhereInput = {
       isRead: false,
     };
 
-    if (userId) {
-      where.userId = userId;
+    const scopes = this.userScope(userId, includeAll);
+
+    if (scopes.length > 0) {
+      where.AND = scopes;
     }
 
     return this.prisma.notification.findMany({
@@ -184,13 +267,15 @@ export class NotificationService {
     });
   }
 
-  async findRecent(userId?: number, limit = 4) {
-    const where: any = {
+  async findRecent(userId?: number, includeAll = false, limit = 4) {
+    const where: Prisma.NotificationWhereInput = {
       isRead: false,
     };
 
-    if (userId) {
-      where.userId = userId;
+    const scopes = this.userScope(userId, includeAll);
+
+    if (scopes.length > 0) {
+      where.AND = scopes;
     }
 
     return this.prisma.notification.findMany({
@@ -211,21 +296,26 @@ export class NotificationService {
     });
   }
 
-  async markAsRead(id: number, userId?: number) {
-    const where: any = { id };
+  async markAsRead(id: number, userId?: number, includeAll = false) {
+    const where: Prisma.NotificationWhereInput = { id };
+    const scopes = this.userScope(userId, includeAll);
 
-    if (userId) {
-      where.userId = userId;
+    if (scopes.length > 0) {
+      where.AND = scopes;
     }
 
-    const notification = await this.prisma.notification.findUnique({ where });
+    const notification = await this.prisma.notification.findFirst({ where });
 
     if (!notification) {
       throw new Error('Notification not found or access denied');
     }
 
+    if (notification.isRead) {
+      return notification;
+    }
+
     return this.prisma.notification.update({
-      where,
+      where: { id },
       data: {
         isRead: true,
         readAt: new Date(),
@@ -233,13 +323,117 @@ export class NotificationService {
     });
   }
 
-  async markAllAsRead(userId?: number) {
-    const where: any = {
+  /** Counters for the notification dashboard cards. */
+  async getStats(userId?: number, includeAll = false) {
+    const where: Prisma.NotificationWhereInput = {};
+    const scopes = this.userScope(userId, includeAll);
+
+    if (scopes.length > 0) {
+      where.AND = scopes;
+    }
+
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+
+    const [total, unread, today, grouped] = await Promise.all([
+      this.prisma.notification.count({ where }),
+      this.prisma.notification.count({ where: { ...where, isRead: false } }),
+      this.prisma.notification.count({
+        where: { ...where, createdAt: { gte: startOfToday } },
+      }),
+      this.prisma.notification.groupBy({
+        by: ['severity'],
+        where,
+        _count: { _all: true },
+      }),
+    ]);
+
+    const bySeverity: Record<string, number> = {};
+
+    for (const row of grouped) {
+      const key = (row.severity ?? 'INFO').toUpperCase();
+      bySeverity[key] = (bySeverity[key] ?? 0) + row._count._all;
+    }
+
+    return {
+      total,
+      unread,
+      read: total - unread,
+      today,
+      critical: (bySeverity.ERROR ?? 0) + (bySeverity.CRITICAL ?? 0),
+      bySeverity,
+    };
+  }
+
+  async markAsUnread(id: number, userId?: number, includeAll = false) {
+    const where: Prisma.NotificationWhereInput = { id };
+    const scopes = this.userScope(userId, includeAll);
+
+    if (scopes.length > 0) {
+      where.AND = scopes;
+    }
+
+    const notification = await this.prisma.notification.findFirst({ where });
+
+    if (!notification) {
+      throw new Error('Notification not found or access denied');
+    }
+
+    if (!notification.isRead) {
+      return notification;
+    }
+
+    return this.prisma.notification.update({
+      where: { id },
+      data: {
+        isRead: false,
+        readAt: null,
+      },
+    });
+  }
+
+  async remove(id: number, userId?: number, includeAll = false) {
+    const where: Prisma.NotificationWhereInput = { id };
+    const scopes = this.userScope(userId, includeAll);
+
+    if (scopes.length > 0) {
+      where.AND = scopes;
+    }
+
+    const notification = await this.prisma.notification.findFirst({ where });
+
+    if (!notification) {
+      throw new Error('Notification not found or access denied');
+    }
+
+    await this.prisma.notification.delete({ where: { id } });
+
+    return { id, deleted: true };
+  }
+
+  /** Clears every read notification the current user is allowed to see. */
+  async removeRead(userId?: number, includeAll = false) {
+    const where: Prisma.NotificationWhereInput = { isRead: true };
+    const scopes = this.userScope(userId, includeAll);
+
+    if (scopes.length > 0) {
+      where.AND = scopes;
+    }
+
+    const result = await this.prisma.notification.deleteMany({ where });
+
+    return { count: result.count };
+  }
+
+  async markAllAsRead(userId?: number, includeAll = false) {
+    const where: Prisma.NotificationWhereInput = {
       isRead: false,
     };
 
-    if (userId) {
-      where.userId = userId;
+    const scopes = this.userScope(userId, includeAll);
+
+    if (scopes.length > 0) {
+      where.AND = scopes;
     }
 
     const result = await this.prisma.notification.updateMany({
@@ -253,13 +447,18 @@ export class NotificationService {
     return { count: result.count };
   }
 
-  async getUnreadCount(userId?: number): Promise<number> {
-    const where: any = {
+  async getUnreadCount(
+    userId?: number,
+    includeAll = false
+  ): Promise<number> {
+    const where: Prisma.NotificationWhereInput = {
       isRead: false,
     };
 
-    if (userId) {
-      where.userId = userId;
+    const scopes = this.userScope(userId, includeAll);
+
+    if (scopes.length > 0) {
+      where.AND = scopes;
     }
 
     return this.prisma.notification.count({ where });

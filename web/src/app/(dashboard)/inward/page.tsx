@@ -392,10 +392,12 @@ export default function InwardPage() {
             { header: 'Quantity', key: 'quantity', width: 0.9, align: 'right' },
             { header: 'Unit', key: 'unit', width: 0.6, align: 'center' },
             { header: 'Bags', key: 'bags', width: 0.6, align: 'center' },
+            { header: 'Entry Date', key: 'entryDate', width: 1 },
             { header: 'Mfg Date', key: 'mfgDate', width: 1 },
             { header: 'Exp Date', key: 'expDate', width: 1 },
             { header: 'Min Qty', key: 'minQuantity', width: 0.8, align: 'right' },
             { header: 'Status', key: 'statusLabel', width: 0.9 },
+            { header: 'QR Status', key: 'qrStatus', width: 0.8 },
           ],
           rows: filteredData.map((item) => {
             const bags = !item.quantity || !item.bagWeight
@@ -414,6 +416,9 @@ export default function InwardPage() {
               quantity: item.quantity ?? 0,
               unit: item.unit,
               bags,
+              entryDate: item.createdAt
+                ? new Date(item.createdAt).toLocaleDateString()
+                : '-',
               mfgDate: item.mfgDate
                 ? new Date(item.mfgDate).toLocaleDateString()
                 : '-',
@@ -425,6 +430,10 @@ export default function InwardPage() {
                   ? '-'
                   : item.minQuantity,
               statusLabel: item.isExpired ? 'Expired' : 'Active',
+              qrStatus:
+                item.qrCodes && item.qrCodes.length > 0
+                  ? `QR (${item.qrCodes.length})`
+                  : 'No QR',
             };
           }),
         },

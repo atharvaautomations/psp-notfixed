@@ -300,34 +300,53 @@ export default function InventoryDashboard() {
     kpis.push({ label: 'Materials In Stock', value: summary?.materialsInStock ?? 0 });
     kpis.push({ label: 'Materials Expired', value: summary?.materialsExpired ?? 0 });
 
+    // Columns mirror the Material Inventory Status table on screen, with the
+    // unit, batch and minimum-quantity details kept alongside them.
     const materialColumns = [
       { header: 'Material', key: 'materialName', width: 1.9 },
       { header: 'Supplier', key: 'supplierName', width: 1.6 },
       { header: 'Unit', key: 'unit', width: 0.6, align: 'center' as const },
-      { header: 'Inward', key: 'totalInward', width: 0.9, align: 'right' as const },
-      { header: 'Outward', key: 'totalOutward', width: 0.9, align: 'right' as const },
+      { header: 'Total Inward', key: 'totalInward', width: 0.9, align: 'right' as const },
+      { header: 'Total Outward', key: 'totalOutward', width: 0.9, align: 'right' as const },
       { header: 'Current Stock', key: 'currentStock', width: 1, align: 'right' as const },
       { header: 'Batches', key: 'batchCount', width: 0.7, align: 'right' as const },
       { header: 'Last Inward', key: 'lastInward', width: 1 },
+      { header: 'Last Outward', key: 'lastOutward', width: 1 },
+      { header: 'Expired Qty', key: 'expiredQuantity', width: 0.8, align: 'right' as const },
       { header: 'Status', key: 'statusLabel', width: 1 },
       { header: 'Min Qty Hit', key: 'minQtyHit', width: 0.8, align: 'center' as const },
     ];
 
     const materialRows = (items: InventoryMaterial[]) =>
-      items.map((material) => ({
-        materialName: material.materialName,
-        supplierName: material.supplierName ?? '-',
-        unit: UNIT_LABELS[material.unit],
-        totalInward: material.totalInward,
-        totalOutward: material.totalOutward,
-        currentStock: material.currentStock,
-        batchCount: material.batchCount,
-        lastInward: material.lastInward
-          ? new Date(material.lastInward).toLocaleDateString()
-          : '-',
-        statusLabel: material.status === 'IN_STOCK' ? 'In Stock' : 'Out of Stock',
-        minQtyHit: material.minQuantityHit ? 'Yes' : 'No',
-      }));
+      items.map((material) => {
+        const minHit = material.minQuantityHit && !material.expired;
+
+        return {
+          materialName: material.materialName,
+          supplierName:
+            material.supplierName || material.suppliers.join(', ') || '-',
+          unit: UNIT_LABELS[material.unit],
+          totalInward: material.totalInward,
+          totalOutward: material.totalOutward,
+          currentStock: material.currentStock,
+          batchCount: material.batchCount,
+          lastInward: material.lastInward
+            ? new Date(material.lastInward).toLocaleDateString()
+            : '-',
+          lastOutward: material.lastOutward
+            ? new Date(material.lastOutward).toLocaleDateString()
+            : '-',
+          expiredQuantity: material.expiredQuantity,
+          statusLabel: material.expired
+            ? 'Expired'
+            : minHit
+            ? 'Min Qty hit'
+            : material.status === 'IN_STOCK'
+            ? 'In Stock'
+            : 'Out of Stock',
+          minQtyHit: material.minQuantityHit ? 'Yes' : 'No',
+        };
+      });
 
     return {
       title: 'Inventory Report',
@@ -343,18 +362,52 @@ export default function InventoryDashboard() {
           title: 'Inward vs Outward Trend',
           note: 'Monthly movement totals',
           categories: trend.map((item) => item.month),
-          series: [
-            {
-              name: 'Inward',
-              color: '#2563eb',
-              values: trend.map((item) => item.inward ?? 0),
-            },
-            {
-              name: 'Outward',
-              color: '#f97316',
-              values: trend.map((item) => item.outward ?? 0),
-            },
-          ],
+          series:
+            unitFilter === 'All Units'
+              ? [
+                  {
+                    name: 'Inward KG',
+                    color: '#2563eb',
+                    values: trend.map((item) => item.byUnit?.KG.inward ?? 0),
+                  },
+                  {
+                    name: 'Outward KG',
+                    color: '#93c5fd',
+                    values: trend.map((item) => item.byUnit?.KG.outward ?? 0),
+                  },
+                  {
+                    name: 'Inward LTR',
+                    color: '#ea580c',
+                    values: trend.map((item) => item.byUnit?.LITRE.inward ?? 0),
+                  },
+                  {
+                    name: 'Outward LTR',
+                    color: '#fdba74',
+                    values: trend.map((item) => item.byUnit?.LITRE.outward ?? 0),
+                  },
+                  {
+                    name: 'Inward NOS',
+                    color: '#16a34a',
+                    values: trend.map((item) => item.byUnit?.NOS.inward ?? 0),
+                  },
+                  {
+                    name: 'Outward NOS',
+                    color: '#86efac',
+                    values: trend.map((item) => item.byUnit?.NOS.outward ?? 0),
+                  },
+                ]
+              : [
+                  {
+                    name: 'Inward',
+                    color: '#2563eb',
+                    values: trend.map((item) => item.inward ?? 0),
+                  },
+                  {
+                    name: 'Outward',
+                    color: '#f97316',
+                    values: trend.map((item) => item.outward ?? 0),
+                  },
+                ],
         },
         ...(unitFilter === 'All Units'
           ? DISPLAY_UNITS.map((unit) => ({
@@ -411,16 +464,15 @@ export default function InventoryDashboard() {
             })),
         },
         {
-          title: 'Active Materials',
-          note: 'All active materials by available stock',
+          // One sheet for the whole "Material Inventory Status" section: the
+          // active rows first (the page's default tab), then the expired ones.
+          title: 'Material Inventory Status',
+          note: `${materials.length} material(s) - ${activeAllMaterials.length} active stock, ${expiredAllMaterials.length} expired stock`,
           columns: materialColumns,
-          rows: materialRows(activeAllMaterials),
-        },
-        {
-          title: 'Expired Materials',
-          note: 'All fully expired materials',
-          columns: materialColumns,
-          rows: materialRows(expiredAllMaterials),
+          rows: [
+            ...materialRows(activeAllMaterials),
+            ...materialRows(expiredAllMaterials),
+          ],
         },
       ],
     };

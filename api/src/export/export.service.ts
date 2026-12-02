@@ -4,10 +4,12 @@ import PDFDocument from 'pdfkit';
 import { PassThrough } from 'stream';
 
 import type {
+  ReportBarChart,
   ReportBarSeries,
   ReportChart,
   ReportFormat,
   ReportPayload,
+  ReportPieChart,
   ReportPieDatum,
   ReportTable,
 } from './export.types';
@@ -17,6 +19,20 @@ const HEADER_BG_PDF = '#1e3a8a';
 const ACCENT_BG_PDF = '#2563eb';
 const STRIPE_BG_PDF = '#f8fafc';
 const BORDER_PDF = '#e5e7eb';
+
+/** Pie colours mirroring the dashboard/inventory Recharts charts. */
+const PIE_PALETTE = [
+  '#3b82f6',
+  '#f97316',
+  '#22c55e',
+  '#a855f7',
+  '#eab308',
+  '#ec4899',
+  '#14b8a6',
+  '#6366f1',
+  '#84cc16',
+  '#f43f5e',
+];
 
 /** Colour palette shared by bar and pie charts. */
 const CHART_PALETTE = [
@@ -32,34 +48,38 @@ const CHART_PALETTE = [
   '#84cc16',
 ];
 
-/** Strip characters the built-in PDF fonts cannot render. */
-function pdfSafe(value: any): string {
-  if (value === null || value === undefined) return '';
-  return String(value)
-    .replace(/\u2022/g, '-')
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/[\u201C\u201D]/g, '"')
-    .replace(/[\u2013\u2014]/g, '-')
-    .replace(/\u20b9/g, 'Rs.')
-    .replace(/[^\t\n\r\x20-\x7E\u00A0-\u00FF]/g, '');
-}
-
-/** Human-friendly display of a cell value (used by PDF, mirrors Excel keep-as-value). */
-function displayValue(value: any): string {
-  if (value === null || value === undefined) return '';
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) return '';
-    return Number.isInteger(value) ? String(value) : String(Math.round(value * 100) / 100);
-  }
-  if (value instanceof Date) return value.toLocaleString();
-  return String(value);
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
-
 const NICE_STEPS = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+
+/**
+ * The whole report is laid out on a single sheet over this fixed grid of narrow
+ * columns. Each section (KPI block, every table, every chart) is merged across
+ * a slice of the grid, so sections with different column counts and the chart
+ * images still share one continuous page instead of hiding behind sheet tabs.
+ */
+const EXCEL_GRID_COLUMNS = 32;
+const EXCEL_GRID_COLUMN_WIDTH = 3.3;
+/** Excel renders a 3.3-character column as floor(3.3 * 7 + 5) = 28 pixels. */
+const EXCEL_GRID_COLUMN_PX = 28;
+/** Default Excel row height used to size the chart image anchors. */
+const EXCEL_ROW_PX = 20;
+const EXCEL_HEADER_FILL = {
+  type: 'pattern' as const,
+  pattern: 'solid' as const,
+  fgColor: { argb: HEADER_BG },
+};
+const EXCEL_STRIPE_FILL = {
+  type: 'pattern' as const,
+  pattern: 'solid' as const,
+  fgColor: { argb: 'FFF8FAFC' },
+};
+
+interface ExcelCellStyle {
+  font?: any;
+  fill?: any;
+  alignment?: any;
+  border?: boolean;
+  numFmt?: string;
+}
 
 /** Round a value up to a "nice" axis maximum so gridlines land on readable numbers. */
 function niceMax(value: number): number {
@@ -86,6 +106,33 @@ function formatCompact(value: number): string {
   if (abs >= 10) return String(Math.round(value));
   if (abs >= 1) return trimNumber(Math.round(value * 10) / 10);
   return trimNumber(Math.round(value * 100) / 100);
+}
+
+/** Strip characters the built-in PDF fonts cannot render. */
+function pdfSafe(value: any): string {
+  if (value === null || value === undefined) return '';
+  return String(value)
+    .replace(/\u2022/g, '-')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u20b9/g, 'Rs.')
+    .replace(/[^\t\n\r\x20-\x7E\u00A0-\u00FF]/g, '');
+}
+
+/** Human-friendly display of a cell value (used by PDF, mirrors Excel keep-as-value). */
+function displayValue(value: any): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return '';
+    return Number.isInteger(value) ? String(value) : String(Math.round(value * 100) / 100);
+  }
+  if (value instanceof Date) return value.toLocaleString();
+  return String(value);
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
 }
 
 @Injectable()
@@ -116,166 +163,496 @@ export class ExportService {
     workbook.creator = 'Rubber MES';
     workbook.created = new Date();
 
-    this.buildExcelSummary(workbook, report);
+    // Everything the page shows - KPI cards, every table and every chart - is
+    // written to one sheet in page order, so opening the file shows the whole
+    // report instead of a cover page plus tabs further down.
+    const sheet = workbook.addWorksheet(this.excelSheetName(report.title), {
+      views: [{ showGridLines: false }],
+      properties: { tabColor: { argb: HEADER_BG } },
+    });
 
-    const usedNames = new Set<string>(['Summary']);
-    for (const table of report.tables) {
-      this.buildExcelTable(workbook, table, usedNames);
-    }
+    await this.buildExcelReportSheet(workbook, sheet, report);
 
     const buffer = await workbook.xlsx.writeBuffer();
     return Buffer.from(buffer as ArrayBuffer);
   }
 
-  private buildExcelSummary(workbook: ExcelJS.Workbook, report: ReportPayload) {
-    const sheet = workbook.addWorksheet('Summary', {
-      views: [{ showGridLines: false }],
+  private excelSheetName(title: string): string {
+    const sanitized = (title || 'Report').replace(/[\\/*?:[\]]/g, ' ').trim() || 'Report';
+    return sanitized.slice(0, 31);
+  }
+
+  /** Write a value into a (possibly merged) run of grid cells and style them. */
+  private writeExcelCell(
+    sheet: ExcelJS.Worksheet,
+    row: number,
+    fromColumn: number,
+    toColumn: number,
+    value: any,
+    style: ExcelCellStyle = {}
+  ) {
+    for (let column = fromColumn; column <= toColumn; column += 1) {
+      const cell = sheet.getCell(row, column);
+      if (style.font) cell.font = style.font;
+      if (style.fill) cell.fill = style.fill;
+      if (style.alignment) cell.alignment = style.alignment;
+      if (style.border) cell.border = this.thinBorder();
+    }
+    if (toColumn > fromColumn) {
+      sheet.mergeCells(row, fromColumn, row, toColumn);
+    }
+    const anchor = sheet.getCell(row, fromColumn);
+    anchor.value = value === undefined ? null : value;
+    if (style.numFmt) anchor.numFmt = style.numFmt;
+  }
+
+  /**
+   * Convert relative column weights into merged spans over the fixed grid: each
+   * column gets its proportional share, but never less than the width its
+   * longest value needs, and the row is stretched to fill the grid exactly.
+   */
+  private excelColumnSpans(weights: number[], longest: number[]): number[] {
+    const grid = EXCEL_GRID_COLUMNS;
+    const total = weights.reduce((sum, weight) => sum + weight, 0) || weights.length;
+    const required = longest.map((length) => clamp(Math.ceil(length * 0.3), 1, 10));
+    const spans = weights.map((weight, index) =>
+      Math.max(required[index], Math.max(1, Math.round((weight / total) * grid)))
+    );
+
+    let used = spans.reduce((sum, span) => sum + span, 0);
+
+    // Give back the width taken by rounding, starting with the most generous
+    // columns, so the table never runs past the header band above it.
+    while (used > grid) {
+      let target = -1;
+      for (let index = 0; index < spans.length; index += 1) {
+        const slack = spans[index] - required[index];
+        if (slack > 0 && (target === -1 || slack > spans[target] - required[target])) {
+          target = index;
+        }
+      }
+      if (target === -1) break;
+      spans[target] -= 1;
+      used -= 1;
+    }
+
+    if (used < grid) {
+      let widest = 0;
+      weights.forEach((weight, index) => {
+        if (weight > weights[widest]) widest = index;
+      });
+      spans[widest] += grid - used;
+    }
+
+    return spans;
+  }
+
+  private async buildExcelReportSheet(
+    workbook: ExcelJS.Workbook,
+    sheet: ExcelJS.Worksheet,
+    report: ReportPayload
+  ) {
+    for (let column = 1; column <= EXCEL_GRID_COLUMNS; column += 1) {
+      sheet.getColumn(column).width = EXCEL_GRID_COLUMN_WIDTH;
+    }
+
+    let row = 1;
+
+    this.writeExcelCell(sheet, row, 1, EXCEL_GRID_COLUMNS, report.title, {
+      font: { bold: true, size: 16, color: { argb: 'FFFFFFFF' } },
+      fill: EXCEL_HEADER_FILL,
+      alignment: { vertical: 'middle', horizontal: 'left', indent: 1 },
     });
-
-    sheet.getColumn(1).width = 30;
-    sheet.getColumn(2).width = 24;
-    sheet.getColumn(3).width = 30;
-    sheet.getColumn(4).width = 24;
-
-    sheet.mergeCells('A1:D1');
-    const titleCell = sheet.getCell('A1');
-    titleCell.value = report.title;
-    titleCell.font = { bold: true, size: 16, color: { argb: 'FFFFFFFF' } };
-    titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HEADER_BG } };
-    titleCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
-    sheet.getRow(1).height = 32;
-
-    let row = 2;
+    sheet.getRow(row).height = 32;
+    row += 1;
 
     if (report.subtitle) {
-      sheet.mergeCells(`A${row}:D${row}`);
-      const sub = sheet.getCell(`A${row}`);
-      sub.value = report.subtitle;
-      sub.font = { italic: true, size: 11, color: { argb: 'FF6B7280' } };
-      sub.alignment = { indent: 1 };
+      this.writeExcelCell(sheet, row, 1, EXCEL_GRID_COLUMNS, report.subtitle, {
+        font: { italic: true, size: 11, color: { argb: 'FF6B7280' } },
+        alignment: { vertical: 'middle', indent: 1 },
+      });
+      sheet.getRow(row).height = 20;
       row += 1;
     }
 
     row += 1;
-    sheet.getCell(`A${row}`).value = 'Generated On';
-    sheet.getCell(`A${row}`).font = { bold: true, color: { argb: 'FF374151' } };
-    sheet.getCell(`B${row}`).value = new Date().toLocaleString();
+
+    this.writeExcelCell(sheet, row, 1, 6, 'Generated On', {
+      font: { bold: true, color: { argb: 'FF374151' } },
+      alignment: { vertical: 'middle', indent: 1 },
+    });
+    this.writeExcelCell(sheet, row, 7, 24, new Date().toLocaleString(), {
+      alignment: { vertical: 'middle' },
+    });
     row += 1;
 
-    sheet.getCell(`A${row}`).value = 'Filters';
-    sheet.getCell(`A${row}`).font = { bold: true, color: { argb: 'FF374151' } };
-    sheet.mergeCells(`B${row}:D${row}`);
-    sheet.getCell(`B${row}`).value =
-      report.filters && report.filters.length > 0 ? report.filters.join('   |   ') : 'None';
+    this.writeExcelCell(sheet, row, 1, 6, 'Filters', {
+      font: { bold: true, color: { argb: 'FF374151' } },
+      alignment: { vertical: 'middle', indent: 1 },
+    });
+    this.writeExcelCell(
+      sheet,
+      row,
+      7,
+      EXCEL_GRID_COLUMNS,
+      report.filters && report.filters.length > 0 ? report.filters.join('   |   ') : 'None',
+      { alignment: { vertical: 'middle' } }
+    );
     row += 2;
 
-    if (report.kpis && report.kpis.length > 0) {
-      sheet.mergeCells(`A${row}:D${row}`);
-      const kpiTitle = sheet.getCell(`A${row}`);
-      kpiTitle.value = 'Key Metrics';
-      kpiTitle.font = { bold: true, size: 12, color: { argb: 'FF1E3A8A' } };
-      row += 1;
+    row = this.writeExcelKpis(sheet, report.kpis, row);
 
-      const header = sheet.getRow(row);
-      header.values = ['Metric', 'Value'];
-      this.styleExcelHeaderRow(header, 2);
-      row += 1;
-
-      for (const kpi of report.kpis) {
-        const r = sheet.getRow(row);
-        r.getCell(1).value = kpi.label;
-        r.getCell(2).value = kpi.value as any;
-        r.getCell(1).font = { color: { argb: 'FF374151' } };
-        r.getCell(2).font = { bold: true, color: { argb: 'FF111827' } };
-        r.getCell(1).border = this.thinBorder();
-        r.getCell(2).border = this.thinBorder();
-        r.getCell(2).alignment = { horizontal: 'right' };
-        if (row % 2 === 0) {
-          r.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
-          r.getCell(2).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
-        }
-        row += 1;
-      }
+    for (const table of report.tables ?? []) {
+      row = this.writeExcelTableSection(sheet, table, row);
     }
+
+    row = await this.writeExcelChartsSection(workbook, sheet, report, row);
+
+    sheet.pageSetup = {
+      orientation: 'landscape',
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight: 0,
+      horizontalCentered: true,
+      margins: {
+        left: 0.4,
+        right: 0.4,
+        top: 0.6,
+        bottom: 0.6,
+        header: 0.2,
+        footer: 0.2,
+      },
+    };
+    sheet.headerFooter = {
+      oddFooter: `&L${this.excelFooterText(report.title)}&RPage &P of &N`,
+    };
   }
 
-  private buildExcelTable(
-    workbook: ExcelJS.Workbook,
-    table: ReportTable,
-    usedNames: Set<string>
-  ) {
-    const name = this.uniqueSheetName(table.title || 'Data', usedNames);
-    const sheet = workbook.addWorksheet(name, { views: [{ showGridLines: true }] });
+  private writeExcelKpis(
+    sheet: ExcelJS.Worksheet,
+    kpis: ReportPayload['kpis'],
+    startRow: number
+  ): number {
+    const items = kpis ?? [];
+    if (items.length === 0) return startRow;
 
-    const cols = table.columns;
+    const grid = EXCEL_GRID_COLUMNS;
+    const labelSpan = 24;
+    let row = startRow;
+
+    this.writeExcelCell(sheet, row, 1, grid, 'Key Metrics', {
+      font: { bold: true, size: 12, color: { argb: HEADER_BG } },
+      alignment: { vertical: 'middle', indent: 1 },
+    });
+    sheet.getRow(row).height = 22;
+    row += 1;
+
+    sheet.getRow(row).height = 22;
+    this.writeExcelCell(sheet, row, 1, labelSpan, 'Metric', {
+      font: { bold: true, color: { argb: 'FFFFFFFF' } },
+      fill: EXCEL_HEADER_FILL,
+      alignment: { vertical: 'middle', horizontal: 'left', indent: 1 },
+      border: true,
+    });
+    this.writeExcelCell(sheet, row, labelSpan + 1, grid, 'Value', {
+      font: { bold: true, color: { argb: 'FFFFFFFF' } },
+      fill: EXCEL_HEADER_FILL,
+      alignment: { vertical: 'middle', horizontal: 'right' },
+      border: true,
+    });
+    row += 1;
+
+    items.forEach((kpi, index) => {
+      sheet.getRow(row).height = 18;
+      const fill = index % 2 === 1 ? EXCEL_STRIPE_FILL : undefined;
+      this.writeExcelCell(sheet, row, 1, labelSpan, kpi.label, {
+        font: { color: { argb: 'FF374151' } },
+        fill,
+        alignment: { vertical: 'middle', horizontal: 'left', indent: 1 },
+        border: true,
+      });
+      this.writeExcelCell(sheet, row, labelSpan + 1, grid, kpi.value, {
+        font: { bold: true, color: { argb: 'FF111827' } },
+        fill,
+        alignment: { vertical: 'middle', horizontal: 'right' },
+        border: true,
+        numFmt:
+          typeof kpi.value === 'number' && Number.isFinite(kpi.value)
+            ? Number.isInteger(kpi.value)
+              ? '#,##0'
+              : '#,##0.###'
+            : undefined,
+      });
+      row += 1;
+    });
+
+    return row + 1;
+  }
+
+  /** Title, note, header row and every row of one page table. */
+  private writeExcelTableSection(
+    sheet: ExcelJS.Worksheet,
+    table: ReportTable,
+    startRow: number
+  ): number {
+    const cols = table.columns ?? [];
+    if (cols.length === 0) return startRow;
+
+    const grid = EXCEL_GRID_COLUMNS;
+    const rows = table.rows ?? [];
+    let row = startRow + 1;
+
+    this.writeExcelCell(sheet, row, 1, grid, table.title, {
+      font: { bold: true, size: 12, color: { argb: HEADER_BG } },
+      alignment: { vertical: 'middle', indent: 1 },
+    });
+    sheet.getRow(row).height = 22;
+    row += 1;
+
+    if (table.note) {
+      this.writeExcelCell(sheet, row, 1, grid, table.note, {
+        font: { italic: true, size: 10, color: { argb: 'FF6B7280' } },
+        alignment: { vertical: 'middle', indent: 1 },
+      });
+      sheet.getRow(row).height = 18;
+      row += 1;
+    }
+
+    const weights = cols.map((col) => (col.width && col.width > 0 ? col.width : 1));
+    const longest = cols.map((col) =>
+      rows.reduce(
+        (widest, dataRow) => Math.max(widest, displayValue(dataRow[col.key]).length),
+        String(col.header).length
+      )
+    );
+    const spans = this.excelColumnSpans(weights, longest);
+    const starts: number[] = [];
+    let cursor = 1;
+    spans.forEach((span) => {
+      starts.push(cursor);
+      cursor += span;
+    });
+
+    sheet.getRow(row).height = 22;
     cols.forEach((col, index) => {
-      sheet.getColumn(index + 1).width = clamp(
-        Math.round((col.width ?? 1) * 18),
-        12,
-        46
+      const align = col.align ?? 'left';
+      this.writeExcelCell(
+        sheet,
+        row,
+        starts[index],
+        starts[index] + spans[index] - 1,
+        col.header,
+        {
+          font: { bold: true, color: { argb: 'FFFFFFFF' } },
+          fill: EXCEL_HEADER_FILL,
+          alignment: {
+            horizontal: align,
+            vertical: 'middle',
+            indent: align === 'left' ? 1 : 0,
+          },
+          border: true,
+        }
       );
     });
+    row += 1;
 
-    sheet.mergeCells(1, 1, 1, cols.length);
-    const titleCell = sheet.getCell(1, 1);
-    titleCell.value = table.title;
-    titleCell.font = { bold: true, size: 13, color: { argb: 'FFFFFFFF' } };
-    titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HEADER_BG } };
-    titleCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
-    sheet.getRow(1).height = 26;
-
-    let headerRowIndex = 3;
-    if (table.note) {
-      sheet.mergeCells(2, 1, 2, cols.length);
-      const note = sheet.getCell(2, 1);
-      note.value = table.note;
-      note.font = { italic: true, size: 10, color: { argb: 'FF6B7280' } };
+    if (rows.length === 0) {
+      this.writeExcelCell(sheet, row, 1, grid, 'No records for the current selection.', {
+        font: { italic: true, size: 10, color: { argb: 'FF9CA3AF' } },
+        alignment: { vertical: 'middle', indent: 1 },
+      });
+      return row + 1;
     }
 
-    const header = sheet.getRow(headerRowIndex);
-    header.values = cols.map((c) => c.header);
-    this.styleExcelHeaderRow(header, cols.length);
-    cols.forEach((col, index) => {
-      header.getCell(index + 1).alignment = {
-        horizontal: col.align ?? 'left',
-        vertical: 'middle',
-      };
+    rows.forEach((dataRow, rowIndex) => {
+      const striped = rowIndex % 2 === 1;
+      const fill = striped ? EXCEL_STRIPE_FILL : undefined;
+
+      // Taller rows when a value has to wrap inside its merged span.
+      let lines = 1;
+      cols.forEach((col, index) => {
+        const capacity = Math.max(spans[index] * EXCEL_GRID_COLUMN_WIDTH - 1, 4);
+        const text = displayValue(dataRow[col.key]);
+        lines = Math.max(lines, Math.ceil((text.length || 1) / capacity));
+      });
+      sheet.getRow(row).height = Math.min(18 * lines, 72);
+
+      cols.forEach((col, index) => {
+        const raw = dataRow[col.key];
+        const align = col.align ?? 'left';
+        this.writeExcelCell(
+          sheet,
+          row,
+          starts[index],
+          starts[index] + spans[index] - 1,
+          raw,
+          {
+            alignment: {
+              horizontal: align,
+              vertical: 'middle',
+              indent: align === 'left' ? 1 : 0,
+              wrapText: true,
+            },
+            border: true,
+            fill,
+            numFmt:
+              typeof raw === 'number' && Number.isFinite(raw)
+                ? Number.isInteger(raw)
+                  ? '#,##0'
+                  : '#,##0.###'
+                : undefined,
+          }
+        );
+      });
+      row += 1;
     });
 
-    let rowIndex = headerRowIndex + 1;
-    for (const row of table.rows) {
-      const r = sheet.getRow(rowIndex);
-      cols.forEach((col, index) => {
-        const cell = r.getCell(index + 1);
-        const raw = row[col.key];
-        cell.value = raw === undefined ? null : raw;
-        cell.border = this.thinBorder();
-        cell.alignment = { horizontal: col.align ?? 'left', vertical: 'middle' };
-        if ((rowIndex - headerRowIndex) % 2 === 0) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
-        }
-      });
-      rowIndex += 1;
-    }
-
-    sheet.views = [{ state: 'frozen', ySplit: headerRowIndex, showGridLines: true }];
-    if (table.rows.length > 0) {
-      sheet.autoFilter = {
-        from: { row: headerRowIndex, column: 1 },
-        to: { row: rowIndex - 1, column: cols.length },
-      };
-    }
+    return row;
   }
 
-  private styleExcelHeaderRow(row: ExcelJS.Row, columnCount: number) {
-    for (let i = 1; i <= columnCount; i += 1) {
-      const cell = row.getCell(i);
-      cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HEADER_BG } };
-      cell.alignment = { vertical: 'middle' };
-      cell.border = this.thinBorder();
+  private async writeExcelChartsSection(
+    workbook: ExcelJS.Workbook,
+    sheet: ExcelJS.Worksheet,
+    report: ReportPayload,
+    startRow: number
+  ): Promise<number> {
+    const charts = report.charts ?? [];
+    if (charts.length === 0) return startRow;
+
+    const grid = EXCEL_GRID_COLUMNS;
+    const fullWidthPx = grid * EXCEL_GRID_COLUMN_PX;
+    const halfWidthPx = Math.floor(fullWidthPx / 2);
+    let row = startRow + 1;
+
+    this.writeExcelCell(sheet, row, 1, grid, 'Charts & Graphs', {
+      font: { bold: true, size: 12, color: { argb: HEADER_BG } },
+      alignment: { vertical: 'middle', indent: 1 },
+    });
+    sheet.getRow(row).height = 22;
+    row += 1;
+
+    const barCharts = charts.filter(
+      (chart): chart is ReportBarChart => chart.type === 'bar'
+    );
+    const pieCharts = charts.filter(
+      (chart): chart is ReportPieChart => chart.type === 'pie'
+    );
+
+    for (const chart of barCharts) {
+      row = await this.writeExcelChartBlock(
+        workbook,
+        sheet,
+        chart,
+        row,
+        1,
+        grid,
+        fullWidthPx
+      );
     }
-    row.height = 20;
+
+    const pieColumns = grid / 2;
+    for (let index = 0; index < pieCharts.length; index += 2) {
+      const left = await this.writeExcelChartBlock(
+        workbook,
+        sheet,
+        pieCharts[index],
+        row,
+        1,
+        pieColumns,
+        halfWidthPx
+      );
+      let right = left;
+      if (pieCharts[index + 1]) {
+        right = await this.writeExcelChartBlock(
+          workbook,
+          sheet,
+          pieCharts[index + 1],
+          row,
+          1 + pieColumns,
+          pieColumns,
+          halfWidthPx
+        );
+      }
+      row = Math.max(left, right);
+    }
+
+    return row;
+  }
+
+  /** Heading, note and rendered image of one chart; returns the next free row. */
+  private async writeExcelChartBlock(
+    workbook: ExcelJS.Workbook,
+    sheet: ExcelJS.Worksheet,
+    chart: ReportChart,
+    startRow: number,
+    startColumn: number,
+    spanColumns: number,
+    widthPx: number
+  ): Promise<number> {
+    const heightPx = 300;
+    const imageRows = Math.ceil(heightPx / EXCEL_ROW_PX);
+    const lastColumn = startColumn + spanColumns - 1;
+    let row = startRow;
+
+    this.writeExcelCell(sheet, row, startColumn, lastColumn, chart.title, {
+      font: { bold: true, size: 11, color: { argb: 'FF1E3A8A' } },
+      alignment: { vertical: 'middle', indent: 1 },
+    });
+    sheet.getRow(row).height = 20;
+    row += 1;
+
+    if (chart.note) {
+      this.writeExcelCell(sheet, row, startColumn, lastColumn, chart.note, {
+        font: { italic: true, size: 9, color: { argb: 'FF6B7280' } },
+        alignment: { vertical: 'middle', indent: 1 },
+      });
+      sheet.getRow(row).height = 16;
+      row += 1;
+    }
+
+    const hasData =
+      chart.type === 'bar'
+        ? chart.categories.length > 0 &&
+          chart.series.some((series) => series.values.some((value) => Number.isFinite(value)))
+        : (chart.data ?? []).some((datum) => Number.isFinite(datum.value) && datum.value > 0);
+
+    if (!hasData) {
+      this.writeExcelCell(
+        sheet,
+        row,
+        startColumn,
+        lastColumn,
+        'No data available for the current selection.',
+        {
+          font: { italic: true, size: 9, color: { argb: 'FF9CA3AF' } },
+          alignment: { vertical: 'middle', indent: 1 },
+        }
+      );
+      return row + 2;
+    }
+
+    const png = await this.renderExcelChart(chart, widthPx, heightPx);
+    if (!png) return row + 2;
+
+    // Fixed 20px rows make the two-cell anchor land exactly on the rendered
+    // image size. `ext`/oneCellAnchor anchors cannot carry editAs and make
+    // Excel report "Repaired Records: Drawing", so tl/br is used instead.
+    for (let imageRow = row; imageRow < row + imageRows; imageRow += 1) {
+      sheet.getRow(imageRow).height = EXCEL_ROW_PX;
+    }
+    const imageId = workbook.addImage({ buffer: png as any, extension: 'png' });
+    sheet.addImage(imageId, {
+      tl: { col: startColumn - 1, row: row - 1 },
+      br: { col: startColumn - 1 + spanColumns, row: row - 1 + imageRows },
+      editAs: 'absolute',
+    } as any);
+
+    return row + imageRows + 1;
+  }
+
+  /** Escape "&" so a title is not read as an Excel header/footer code. */
+  private excelFooterText(value: string): string {
+    return (value || '').replace(/&/g, '&&');
   }
 
   private thinBorder(): Partial<ExcelJS.Borders> {
@@ -283,17 +660,121 @@ export class ExportService {
     return { top: side, left: side, bottom: side, right: side };
   }
 
-  private uniqueSheetName(base: string, used: Set<string>): string {
-    const sanitized = (base || 'Data').replace(/[\\/*?:[\]]/g, ' ').trim() || 'Data';
-    let name = sanitized.slice(0, 31);
-    let counter = 1;
-    while (used.has(name)) {
-      const suffix = ` (${counter})`;
-      name = `${sanitized.slice(0, 31 - suffix.length)}${suffix}`;
-      counter += 1;
+  // ---------------------------------------------------------------------------
+  // Excel charts
+  // ---------------------------------------------------------------------------
+  private chartCanvases = new Map<string, any>();
+
+  private chartCanvas(width: number, height: number) {
+    const key = `${width}x${height}`;
+    const cached = this.chartCanvases.get(key);
+    if (cached) return cached;
+
+    // Loaded lazily so a missing native `canvas` binary cannot break the API.
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { ChartJSNodeCanvas } = require('chartjs-node-canvas');
+    const canvas = new ChartJSNodeCanvas({
+      width,
+      height,
+      backgroundColour: '#ffffff',
+    });
+    this.chartCanvases.set(key, canvas);
+    return canvas;
+  }
+
+  /** Render a bar/pie chart to PNG. Returns null when rendering is unavailable. */
+  private async renderExcelChart(
+    chart: ReportChart,
+    width: number,
+    height: number
+  ): Promise<Buffer | null> {
+    try {
+      const canvas = this.chartCanvas(width, height);
+      const config =
+        chart.type === 'bar' ? this.excelBarConfig(chart) : this.excelPieConfig(chart);
+      const rendered = await canvas.renderToBuffer(config);
+      return Buffer.isBuffer(rendered) ? rendered : Buffer.from(rendered);
+    } catch {
+      // Charts are best-effort: the data table below each chart is kept.
+      return null;
     }
-    used.add(name);
-    return name;
+  }
+
+  private excelChartPlugins() {
+    return {
+      legend: {
+        position: 'bottom' as const,
+        labels: {
+          color: '#334155',
+          boxWidth: 12,
+          boxHeight: 12,
+          font: { size: 11 },
+          padding: 12,
+        },
+      },
+      tooltip: { enabled: false },
+    };
+  }
+
+  private excelBarConfig(chart: ReportBarChart) {
+    const datasets = chart.series.map((series, index) => ({
+      label: series.name,
+      data: chart.categories.map((_, ci) => series.values[ci] ?? 0),
+      backgroundColor: series.color ?? CHART_PALETTE[index % CHART_PALETTE.length],
+      borderRadius: 4,
+      maxBarThickness: 42,
+    }));
+
+    return {
+      type: 'bar',
+      data: { labels: chart.categories, datasets },
+      options: {
+        responsive: false,
+        animation: false,
+        layout: { padding: { top: 8, right: 12, bottom: 0, left: 0 } },
+        plugins: this.excelChartPlugins(),
+        scales: {
+          x: {
+            grid: { display: false },
+            ticks: { color: '#64748b', font: { size: 11 } },
+          },
+          y: {
+            beginAtZero: true,
+            grid: { color: '#eef2f7' },
+            ticks: { color: '#64748b', font: { size: 11 }, precision: 0 },
+          },
+        },
+      },
+    };
+  }
+
+  private excelPieConfig(chart: ReportPieChart) {
+    const data = (chart.data ?? []).filter(
+      (datum) => Number.isFinite(datum.value) && datum.value > 0
+    );
+
+    return {
+      type: 'pie',
+      data: {
+        labels: data.map((datum) => datum.label),
+        datasets: [
+          {
+            data: data.map((datum) => datum.value),
+            backgroundColor: data.map((datum, index) =>
+              this.pieColor(datum, index)
+            ),
+            borderColor: '#ffffff',
+            borderWidth: 1,
+          },
+        ],
+      },
+      options: {
+        responsive: false,
+        animation: false,
+        layout: { padding: 6 },
+        plugins: this.excelChartPlugins(),
+      },
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -705,78 +1186,126 @@ export class ExportService {
     }
 
     const total = items.reduce((sum, d) => sum + d.value, 0);
-    const radius = Math.max(Math.min(height, width * 0.42) / 2 - 2, 10);
-    const cx = x + radius + 6;
-    const cy = y + height / 2;
 
-    if (items.length === 1) {
-      doc.circle(cx, cy, radius).fill(this.chartColor(items[0], 0));
-    } else {
-      // `arc` is supported by PDFKit at runtime but missing from its typings.
-      const pathDoc = doc as unknown as {
-        moveTo(x: number, y: number): void;
-        arc(x: number, y: number, r: number, start: number, end: number, ccw?: boolean): void;
-      };
-      let angle = -Math.PI / 2;
-      items.forEach((datum, index) => {
-        const sweep = (datum.value / total) * Math.PI * 2;
-        pathDoc.moveTo(cx, cy);
-        pathDoc.arc(cx, cy, radius, angle, angle + sweep, false);
-        doc.closePath().fill(this.chartColor(datum, index));
-        angle += sweep;
-      });
-    }
+    // Legend sits below the pie, as on screen, so lay it out first and give the
+    // pie whatever height is left over.
+    const legendFontSize = 7;
+    const markerSize = 6;
+    const markerGap = 4;
+    const itemGap = 10;
+    const legendRowHeight = 12;
+    const maxLabelWidth = Math.max(width * 0.4, 40);
 
-    // Donut hole + total
-    const hole = radius * 0.55;
-    doc.circle(cx, cy, hole).fill('#ffffff');
-    doc
-      .fillColor('#0f172a')
-      .font('Helvetica-Bold')
-      .fontSize(9)
-      .text(formatCompact(total), cx - hole, cy - 12, {
-        width: hole * 2,
-        align: 'center',
-        lineBreak: false,
-      });
-    doc
-      .fillColor('#94a3b8')
-      .font('Helvetica')
-      .fontSize(6)
-      .text('TOTAL', cx - hole, cy + 1, {
-        width: hole * 2,
-        align: 'center',
-        lineBreak: false,
-      });
-
-    // Legend
-    const legendX = cx + radius + 16;
-    const legendWidth = x + width - legendX;
-    if (legendWidth <= 20) return;
-
-    const rowHeight = Math.min(15, height / Math.max(items.length, 1));
-    let ly = y + Math.max(2, (height - items.length * rowHeight) / 2);
+    doc.font('Helvetica').fontSize(legendFontSize);
+    const legendRows: Array<Array<{ index: number; label: string; width: number }>> = [];
+    let currentRow: Array<{ index: number; label: string; width: number }> = [];
+    let currentRowWidth = 0;
     items.forEach((datum, index) => {
-      if (ly + rowHeight > y + height + 0.5) return;
-      doc.rect(legendX, ly + 2.5, 8, 8).fill(this.chartColor(datum, index));
-      const percent = ((datum.value / total) * 100).toFixed(1);
       const label = this.fitText(
         doc,
         pdfSafe(datum.label),
-        legendWidth - 58,
+        maxLabelWidth,
         'Helvetica',
-        7
+        legendFontSize
       );
-      doc
-        .fillColor('#334155')
-        .font('Helvetica')
-        .fontSize(7)
-        .text(`${label}  ${formatCompact(datum.value)} (${percent}%)`, legendX + 12, ly, {
-          width: legendWidth - 12,
-          lineBreak: false,
-        });
-      ly += rowHeight;
+      const entryWidth = markerSize + markerGap + doc.widthOfString(label);
+      if (currentRow.length > 0 && currentRowWidth + itemGap + entryWidth > width) {
+        legendRows.push(currentRow);
+        currentRow = [];
+        currentRowWidth = 0;
+      }
+      currentRowWidth =
+        currentRow.length === 0 ? entryWidth : currentRowWidth + itemGap + entryWidth;
+      currentRow.push({ index, label, width: entryWidth });
     });
+    if (currentRow.length > 0) legendRows.push(currentRow);
+
+    const legendHeight = legendRows.length * legendRowHeight;
+    const pieHeight = Math.max(height - legendHeight - 4, 24);
+    const radius = Math.max(Math.min(pieHeight, width) / 2 - 2, 10);
+    const cx = x + width / 2;
+    const cy = y + pieHeight / 2;
+
+    // Slices are built as explicit wedges (centre -> rim -> arc -> centre)
+    // because PDFKit's `arc()` starts a new sub-path, which would leave the
+    // centre out of the fill and render each slice as a lopsided chord.
+    doc.save();
+    doc.lineWidth(0.4);
+    let angle = -Math.PI / 2;
+    items.forEach((datum, index) => {
+      const sweep = (datum.value / total) * Math.PI * 2;
+      this.drawPieSector(doc, cx, cy, radius, angle, angle + sweep, this.pieColor(datum, index));
+      angle += sweep;
+    });
+    doc.restore();
+
+    // Legend: coloured marker + material name, centred rows under the pie.
+    let ly = y + pieHeight + 4;
+    legendRows.forEach((row) => {
+      const rowWidth = row.reduce((sum, entry, i) => sum + entry.width + (i > 0 ? itemGap : 0), 0);
+      let lx = x + Math.max((width - rowWidth) / 2, 0);
+      row.forEach((entry) => {
+        doc
+          .rect(lx, ly + 2.5, markerSize, markerSize)
+          .fill(this.pieColor(items[entry.index], entry.index));
+        doc
+          .fillColor('#475569')
+          .font('Helvetica')
+          .fontSize(legendFontSize)
+          .text(entry.label, lx + markerSize + markerGap, ly + 1, { lineBreak: false });
+        lx += entry.width + itemGap;
+      });
+      ly += legendRowHeight;
+    });
+  }
+
+  private pieColor(datum: ReportPieDatum, index: number): string {
+    return datum.color ?? PIE_PALETTE[index % PIE_PALETTE.length];
+  }
+
+  /** Fill a single pie wedge from `startAngle` to `endAngle` (radians). */
+  private drawPieSector(
+    doc: PDFKit.PDFDocument,
+    cx: number,
+    cy: number,
+    radius: number,
+    startAngle: number,
+    endAngle: number,
+    color: string
+  ) {
+    const sweep = Math.min(Math.max(endAngle - startAngle, 0), Math.PI * 2);
+    if (sweep <= 0 || radius <= 0) return;
+
+    doc.moveTo(cx, cy);
+    doc.lineTo(cx + Math.cos(startAngle) * radius, cy + Math.sin(startAngle) * radius);
+
+    // Split the sweep into <= 90deg segments; each one is a cubic Bezier that
+    // traces the circular arc.
+    const segments = Math.max(1, Math.ceil(sweep / (Math.PI / 2)));
+    const segmentSweep = sweep / segments;
+    const handle = (4 / 3) * Math.tan(segmentSweep / 4) * radius;
+
+    let fromAngle = startAngle;
+    for (let i = 0; i < segments; i += 1) {
+      const toAngle = fromAngle + segmentSweep;
+      const fromX = cx + Math.cos(fromAngle) * radius;
+      const fromY = cy + Math.sin(fromAngle) * radius;
+      const toX = cx + Math.cos(toAngle) * radius;
+      const toY = cy + Math.sin(toAngle) * radius;
+      doc.bezierCurveTo(
+        fromX - Math.sin(fromAngle) * handle,
+        fromY + Math.cos(fromAngle) * handle,
+        toX + Math.sin(toAngle) * handle,
+        toY - Math.cos(toAngle) * handle,
+        toX,
+        toY
+      );
+      fromAngle = toAngle;
+    }
+
+    // Stroking with the fill colour closes hairline seams between slices.
+    doc.closePath();
+    doc.fillAndStroke(color, color);
   }
 
   private drawChartEmpty(
@@ -794,10 +1323,6 @@ export class ExportService {
         width,
         align: 'center',
       });
-  }
-
-  private chartColor(datum: ReportPieDatum | ReportBarSeries, index: number): string {
-    return datum.color ?? CHART_PALETTE[index % CHART_PALETTE.length];
   }
 
   /** Truncate text with an ellipsis so it fits the given width at the given font. */

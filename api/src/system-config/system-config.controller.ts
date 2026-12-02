@@ -14,7 +14,7 @@ import { UpdateSettingDto } from './dto/update-setting.dto';
 
 @Controller('system-config')
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(UserRole.SUPER_ADMIN)
+@Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
 export class SystemConfigController {
   constructor(private readonly systemConfigService: SystemConfigService) {}
 

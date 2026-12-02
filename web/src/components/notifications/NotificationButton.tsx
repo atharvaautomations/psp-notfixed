@@ -164,13 +164,18 @@ export default function NotificationButton() {
                 size="sm"
                 variant="outline"
                 className="w-full text-xs"
-                onClick={() => {
-                  notificationApi.markAllAsRead();
-                  setUnreadCount(0);
-                  setNotifications((prev) =>
-                    prev.map((n) => ({ ...n, isRead: true }))
-                  );
-                  setOpen(false);
+                disabled={loading}
+                onClick={async () => {
+                  try {
+                    await notificationApi.markAllAsRead();
+                    setUnreadCount(0);
+                    setNotifications((prev) =>
+                      prev.map((n) => ({ ...n, isRead: true }))
+                    );
+                    setOpen(false);
+                  } catch (err) {
+                    console.error('Failed to mark all as read', err);
+                  }
                 }}
               >
                 Mark All as Read

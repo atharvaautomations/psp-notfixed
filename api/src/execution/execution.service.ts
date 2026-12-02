@@ -497,12 +497,6 @@ export class ExecutionService {
       );
     }
 
-    if (execution.schedules.length > 0) {
-      throw new BadRequestException(
-        `Cannot delete execution "${execution.executionCode}" — it is already scheduled.`
-      );
-    }
-
     await this.prisma.execution.delete({
       where: { id: executionId },
     });
