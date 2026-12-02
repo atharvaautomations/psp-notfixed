@@ -1060,3 +1060,18 @@ model Alert {
   @@index([expiryDate])
   @@index([binNumber])
 }
+
+model GeneratedReport {
+  id          Int      @id @default(autoincrement())
+  title       String
+  reportType  String
+  generatedBy String
+  status      String   @default("GENERATED")
+  format      String
+  fileName    String?
+  payload     Json
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([reportType])
+}

@@ -2,7 +2,6 @@
 
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import Link from 'next/link';
 import { Plus } from 'lucide-react';
 
 import api from '@/lib/api';
@@ -16,13 +15,15 @@ import { Button } from '@/components/ui/button';
 import { KpiCard } from '@/components/ui/kpi-card';
 import { DataTableShell } from '@/components/ui/datatable-shell';
 import FilterBar from '@/components/ui/filter-bar';
+import { GenerateReportDialog } from './components/GenerateReportDialog';
+import { ReportDetailsDialog } from './components/ReportDetailsDialog';
 
 type ReportItem = {
   id: number;
   reportType: string;
   title: string;
   generatedBy: string;
-  generatedAt: string;
+  createdAt: string;
   status: string;
   fileUrl?: string | null;
 };
@@ -48,6 +49,9 @@ export default function ReportsPage() {
     sort: 'desc',
   });
 
+  const [generateOpen, setGenerateOpen] = useState(false);
+  const [selectedReportId, setSelectedReportId] = useState<number | null>(null);
+
   const filteredData = useMemo(() => {
     let result = [...reports];
 
@@ -67,8 +71,8 @@ export default function ReportsPage() {
 
     if (filters.sort) {
       result.sort((a, b) => {
-        const ta = new Date(a.generatedAt).getTime();
-        const tb = new Date(b.generatedAt).getTime();
+        const ta = new Date(a.createdAt).getTime();
+        const tb = new Date(b.createdAt).getTime();
         return filters.sort === 'asc' ? ta - tb : tb - ta;
       });
     }
@@ -132,14 +136,13 @@ export default function ReportsPage() {
             View and download generated production reports
           </p>
         </div>
-        <Link href="/reports/add">
-          <Button
-            className="bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-2"
-          >
-            <Plus size={16} />
-            Generate Report
-          </Button>
-        </Link>
+        <Button
+          onClick={() => setGenerateOpen(true)}
+          className="bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-2"
+        >
+          <Plus size={16} />
+          Generate Report
+        </Button>
       </div>
 
       <Card noPadding>
@@ -161,6 +164,7 @@ export default function ReportsPage() {
           <DataTableShell<ReportItem>
             loading={isLoading}
             data={filteredData}
+            onRowClick={(r) => setSelectedReportId(r.id)}
             columns={[
               {
                 key: 'title',
@@ -188,7 +192,7 @@ export default function ReportsPage() {
                 header: 'Generated At',
                 render: (r) => (
                   <span className="text-gray-600 text-sm">
-                    {new Date(r.generatedAt).toLocaleDateString()}
+                    {new Date(r.createdAt).toLocaleString()}
                   </span>
                 ),
               },
@@ -242,6 +246,14 @@ export default function ReportsPage() {
           <p className="text-sm text-gray-500">No reports found.</p>
         </div>
       )}
+
+      <GenerateReportDialog open={generateOpen} onOpenChange={setGenerateOpen} />
+      <ReportDetailsDialog
+        reportId={selectedReportId}
+        onOpenChange={(open) => {
+          if (!open) setSelectedReportId(null);
+        }}
+      />
     </PageContainer>
   );
 }
