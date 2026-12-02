@@ -667,6 +667,24 @@ export default function QcHistoryTable({
                               {attemptLabel(inspection)}
                             </p>
                           </div>
+                          <div className="rounded-lg border border-gray-100 bg-white p-3">
+                            <p className="text-xs font-medium text-gray-500 uppercase tracking-tighter">
+                              {isInitial ? 'QC Inspected by' : 'Retest Inspected by'}
+                            </p>
+                            <p className="mt-1 font-semibold text-gray-800">
+                              {inspection.inspectedByName ||
+                                inspection.inspectedBy?.name ||
+                                '—'}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-gray-100 bg-white p-3">
+                            <p className="text-xs font-medium text-gray-500 uppercase tracking-tighter">
+                              {isInitial ? 'QC Approved by' : 'Retest Approved by'}
+                            </p>
+                            <p className="mt-1 font-semibold text-gray-800">
+                              {inspection.approvedByName || '—'}
+                            </p>
+                          </div>
                         </div>
                       </section>
 

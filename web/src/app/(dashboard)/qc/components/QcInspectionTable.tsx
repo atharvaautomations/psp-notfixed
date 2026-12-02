@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { toast } from '@/components/ui/use-toast';
@@ -51,6 +52,10 @@ interface QcInspectionTableProps {
   ) => void;
   onReset?: () => void;
   showSaveButton?: boolean;
+  inspectedBy?: string;
+  approvedBy?: string;
+  onInspectedByChange?: (value: string) => void;
+  onApprovedByChange?: (value: string) => void;
   getFormData?: () => {
     parameters: QcInspectionParameterInputDto[];
     filesMap: Record<number, File>;
@@ -120,6 +125,10 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
       onSave,
       onReset,
       showSaveButton = true,
+      inspectedBy = '',
+      approvedBy = '',
+      onInspectedByChange,
+      onApprovedByChange,
       getFormData,
     },
     ref
@@ -921,6 +930,52 @@ const QcInspectionTable = React.forwardRef<{ getFormData: () => { parameters: Qc
           </tbody>
         </table>
       </div>
+
+      {/* QC Inspected by / Approved by (initial inspection only) */}
+      {mode === 'inspection' && !isRetest && (
+        <div className="rounded-xl border border-gray-200 bg-gray-50/60 p-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-medium text-gray-700">
+                QC Inspected by <span className="text-red-600">*</span>
+              </Label>
+              <Input
+                type="text"
+                value={inspectedBy}
+                onChange={(e) => onInspectedByChange?.(e.target.value)}
+                placeholder="Enter inspector name"
+                className={`h-9 w-full bg-white text-sm border rounded ${
+                  !inspectedBy.trim()
+                    ? 'border-red-500 ring-1 ring-red-500'
+                    : 'border-gray-300'
+                }`}
+              />
+              {!inspectedBy.trim() && (
+                <p className="text-xs text-red-600">Required</p>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-medium text-gray-700">
+                QC Approved by <span className="text-red-600">*</span>
+              </Label>
+              <Input
+                type="text"
+                value={approvedBy}
+                onChange={(e) => onApprovedByChange?.(e.target.value)}
+                placeholder="Enter approver name"
+                className={`h-9 w-full bg-white text-sm border rounded ${
+                  !approvedBy.trim()
+                    ? 'border-red-500 ring-1 ring-red-500'
+                    : 'border-gray-300'
+                }`}
+              />
+              {!approvedBy.trim() && (
+                <p className="text-xs text-red-600">Required</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Reset & Save Inspection Buttons */}
       <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">

@@ -108,6 +108,14 @@ export class CreateQcInspectionDto {
   inspectionId?: number;
 
   @IsOptional()
+  @IsString()
+  inspectedByName?: string;
+
+  @IsOptional()
+  @IsString()
+  approvedByName?: string;
+
+  @IsOptional()
   @ValidateNested()
   @Type(() => CorrectiveActionInputDto)
   correctiveAction?: CorrectiveActionInputDto;

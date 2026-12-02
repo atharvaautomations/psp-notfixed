@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
+import * as fs from 'fs';
+import * as path from 'path';
 import { PassThrough } from 'stream';
 
 import type {
@@ -19,6 +21,9 @@ const HEADER_BG_PDF = '#1e3a8a';
 const ACCENT_BG_PDF = '#2563eb';
 const STRIPE_BG_PDF = '#f8fafc';
 const BORDER_PDF = '#e5e7eb';
+
+/** Company branding stamped at the top of every exported PDF page. */
+const COMPANY_NAME = 'PREMIER SEALING PRODUCTS';
 
 /** Pie colours mirroring the dashboard/inventory Recharts charts. */
 const PIE_PALETTE = [
@@ -780,6 +785,80 @@ export class ExportService {
   // ---------------------------------------------------------------------------
   // PDF
   // ---------------------------------------------------------------------------
+  private logoBuffer: Buffer | null | undefined;
+
+  /**
+   * Load the company logo once and cache it. Several candidate paths are tried
+   * so the logo is found whether the API runs from `api/`, the project root or
+   * the compiled `dist/` tree. Returns null when no logo file is available.
+   */
+  private getLogoBuffer(): Buffer | null {
+    if (this.logoBuffer !== undefined) return this.logoBuffer;
+
+    const candidates = [
+      path.join(process.cwd(), 'assets', 'logo.jpeg'),
+      path.join(__dirname, '..', '..', 'assets', 'logo.jpeg'),
+      path.join(__dirname, '..', 'assets', 'logo.jpeg'),
+      path.join(process.cwd(), 'logo.jpeg'),
+      path.join(__dirname, '..', '..', '..', 'logo.jpeg'),
+    ];
+
+    for (const candidate of candidates) {
+      try {
+        if (fs.existsSync(candidate)) {
+          this.logoBuffer = fs.readFileSync(candidate);
+          return this.logoBuffer;
+        }
+      } catch {
+        // Try the next candidate location.
+      }
+    }
+
+    this.logoBuffer = null;
+    return this.logoBuffer;
+  }
+
+  /**
+   * Draw the logo (top-left) and company name (top-centre) used as the header
+   * of every PDF page. Returns the y coordinate just below the brand strip.
+   */
+  private drawPdfBrandHeader(
+    doc: PDFKit.PDFDocument,
+    left: number,
+    contentWidth: number,
+    y: number
+  ): number {
+    const logoHeight = 40;
+    const logo = this.getLogoBuffer();
+    if (logo) {
+      try {
+        doc.image(logo, left, y, { height: logoHeight });
+      } catch {
+        // A malformed logo must never break the export.
+      }
+    }
+
+    doc
+      .fillColor(HEADER_BG_PDF)
+      .font('Helvetica-Bold')
+      .fontSize(18)
+      .text(COMPANY_NAME, left, y + 10, {
+        width: contentWidth,
+        align: 'center',
+        lineBreak: false,
+      });
+
+    const lineY = y + logoHeight + 6;
+    doc
+      .moveTo(left, lineY)
+      .lineTo(left + contentWidth, lineY)
+      .lineWidth(1)
+      .strokeColor(HEADER_BG_PDF)
+      .stroke();
+
+    return lineY + 8;
+  }
+
   private async generatePDF(report: ReportPayload): Promise<Buffer> {
     return new Promise((resolve, reject) => {
       const doc = new PDFDocument({
@@ -814,6 +893,9 @@ export class ExportService {
     const pageBottom = doc.page.height - doc.page.margins.bottom - 24;
 
     let y = doc.page.margins.top;
+
+    // Brand strip (logo + company name) at the top of the first page.
+    y = this.drawPdfBrandHeader(doc, left, contentWidth, y);
 
     // Header band
     const headerHeight = 66;
@@ -887,6 +969,8 @@ export class ExportService {
     contentWidth: number,
     y: number
   ): number {
+    // Repeat the logo + company name brand strip atop every continued page.
+    y = this.drawPdfBrandHeader(doc, left, contentWidth, y);
     doc
       .fillColor(HEADER_BG_PDF)
       .font('Helvetica-Bold')

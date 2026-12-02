@@ -161,6 +161,8 @@ export interface InspectionPayload {
   parameters: QcInspectionParameterInputDto[];
   remarks?: string;
   inspectedById?: number;
+  inspectedByName?: string;
+  approvedByName?: string;
   inspectionId?: number;
   correctiveAction?: CorrectiveActionInput;
 }
@@ -245,6 +247,8 @@ export interface QcInspectionHistoryItem {
     id: number;
     name: string;
   };
+  inspectedByName?: string | null;
+  approvedByName?: string | null;
   finalBatch: {
     id?: number;
     qrId: string;

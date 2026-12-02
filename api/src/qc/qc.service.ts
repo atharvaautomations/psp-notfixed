@@ -1062,6 +1062,8 @@ export class QcService {
           attemptNumber,
           parentInspectionId: parentInspection?.id ?? undefined,
           inspectedById: userId,
+          inspectedByName: dto.inspectedByName?.trim() || null,
+          approvedByName: dto.approvedByName?.trim() || null,
           overallResult,
           remarks: dto.remarks || '',
           status: overallResult,

@@ -15,7 +15,6 @@ import {
   type QcInspectionParameterInputDto,
   type ScanQcResponse,
   type SaveLabelInfoDto,
-  type CreateInspectionResponse,
   type QcSpecificationParameter,
   type InspectionPayload,
   type QcUploadedFileMeta,
@@ -38,6 +37,8 @@ export default function QcInspectionWorkspace() {
   const [labelInfo, setLabelInfo] = useState<SaveLabelInfoDto | null>(null);
   const [retestAuditData, setRetestAuditData] = useState<RetestAuditData | null>(null);
   const [retestAuditComplete, setRetestAuditComplete] = useState(false);
+  const [inspectedBy, setInspectedBy] = useState('');
+  const [approvedBy, setApprovedBy] = useState('');
   const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(false);
 
@@ -45,6 +46,9 @@ export default function QcInspectionWorkspace() {
   const initializedRef = useRef(false);
   const retestInitializedRef = useRef(false);
   const qcTableRef = useRef<any>(null);
+  // Inspection payload held until the QC Label Information form is submitted,
+  // so cancelling the form discards the inspection instead of saving it.
+  const pendingInspectionRef = useRef<InspectionPayload | null>(null);
 
   // Stable mutation handlers
   const handleScanSuccess = useCallback((data: ScanQcResponse) => {
@@ -73,32 +77,6 @@ export default function QcInspectionWorkspace() {
   // Keep ref updated
   scanMutationRef.current = scanMutation;
 
-  const handleInspectionSuccess = useCallback((res: CreateInspectionResponse) => {
-    toast({ title: res.message || 'Inspection saved successfully' });
-    queryClient.invalidateQueries({ queryKey: ['qc-inspections'] });
-    queryClient.invalidateQueries({ queryKey: ['qc-retest-limit'] });
-
-    const result = res.inspection?.overallResult ?? res.inspection?.status;
-    // Show QC Label Information dialog only for retests or an initial PASS.
-    const shouldShowLabelInfo = isRetest || result === 'PASS';
-
-    if (shouldShowLabelInfo && batch) {
-      setLabelInfo({
-        finalBatchId: batch.finalBatchId,
-        qcInspectionId: res.inspection?.id,
-        customerName: '',
-        partName: '',
-        partNumber: '',
-        expiryDate: '',
-        compoundName: '',
-        qcStatus: result || 'PASS',
-      });
-      setLabelInfoDialog(true);
-    } else {
-      router.push('/qc');
-    }
-  }, [queryClient, isRetest, batch, router]);
-
   const handleInspectionError = useCallback((err: { response?: { data?: { message?: string } } }) => {
     toast({
       title: 'Unable to save inspection',
@@ -107,12 +85,12 @@ export default function QcInspectionWorkspace() {
     });
   }, []);
 
+  // Creation is triggered explicitly by the save handlers (not via onSuccess)
+  // so the inspection is only persisted once the QC Label form is completed.
   const createInspectionOptions = useMemo(() => ({
     mutationFn: async (payload: InspectionPayload) =>
       (await qcApi.createInspection(payload)).data,
-    onSuccess: handleInspectionSuccess,
-    onError: handleInspectionError,
-  }), [handleInspectionSuccess, handleInspectionError]);
+  }), []);
 
   const createInspection = useMutation(createInspectionOptions);
   const createInspectionRef = useRef(createInspection);
@@ -141,10 +119,7 @@ export default function QcInspectionWorkspace() {
 
   const handleLabelInfoSuccess = useCallback(() => {
     toast({ title: 'QC Label Information saved successfully' });
-    setLabelInfoDialog(false);
-    setLabelInfo(null);
-    router.push('/qc');
-  }, [router]);
+  }, []);
 
   const handleLabelInfoError = useCallback((err: { response?: { data?: { message?: string } } }) => {
     toast({
@@ -307,6 +282,18 @@ export default function QcInspectionWorkspace() {
     ) => {
       if (!batch) return;
 
+      // QC Inspected by / QC Approved by are mandatory for every inspection.
+      if (!inspectedBy.trim() || !approvedBy.trim()) {
+        toast({
+          title: 'Missing Sign-off',
+          description: isRetest
+            ? 'Retest Inspected by and Retest Approved by are mandatory before saving.'
+            : 'QC Inspected by and QC Approved by are mandatory before saving.',
+          variant: 'destructive',
+        });
+        return;
+      }
+
       // During retest, audit details are mandatory
       if (isRetest) {
         const d = retestAuditData;
@@ -352,13 +339,56 @@ export default function QcInspectionWorkspace() {
           return file ? { ...p, files: [file] } : p;
         }),
         inspectionId: isRetest && retestId ? Number(retestId) : undefined,
+        inspectedByName: inspectedBy.trim(),
+        approvedByName: approvedBy.trim(),
         correctiveAction:
           isRetest && retestAuditData ? { ...retestAuditData } : undefined,
       };
 
-      createInspectionRef.current.mutate(payload);
+      // Mirror the backend overall-result logic to decide whether the QC Label
+      // Information form is required (retests always require it).
+      const results = parameters
+        .filter((p) => p.isEnabled !== false && p.result)
+        .map((p) => p.result as string);
+      let overall: 'PASS' | 'FAIL' | 'RETEST';
+      if (results.length === 0) overall = 'FAIL';
+      else if (results.some((r) => r === 'FAIL')) overall = 'FAIL';
+      else if (results.some((r) => r === 'RETEST')) overall = 'RETEST';
+      else overall = 'PASS';
+
+      const needsLabelInfo = isRetest || overall === 'PASS';
+
+      // Defer saving: hold the payload and open the label form first. The
+      // inspection is only persisted when that form is submitted; cancelling
+      // discards it.
+      if (needsLabelInfo && batch) {
+        pendingInspectionRef.current = payload;
+        setLabelInfo({
+          finalBatchId: batch.finalBatchId,
+          qcInspectionId: undefined,
+          customerName: '',
+          partName: '',
+          partNumber: '',
+          expiryDate: '',
+          compoundName: '',
+          qcStatus: overall,
+        });
+        setLabelInfoDialog(true);
+        return;
+      }
+
+      // No label form needed (e.g. an initial FAIL): save immediately.
+      try {
+        await createInspectionRef.current.mutateAsync(payload);
+        toast({ title: 'Inspection saved successfully' });
+        queryClient.invalidateQueries({ queryKey: ['qc-inspections'] });
+        queryClient.invalidateQueries({ queryKey: ['qc-retest-limit'] });
+        router.push('/qc');
+      } catch (err) {
+        handleInspectionError(err as any);
+      }
     },
-    [batch, isRetest, retestId, retestAuditData, uploadFilesForInspection]
+    [batch, isRetest, retestId, retestAuditData, inspectedBy, approvedBy, uploadFilesForInspection, queryClient, router, handleInspectionError]
   );
 
   const handleSaveSpecification = useCallback(
@@ -382,7 +412,7 @@ export default function QcInspectionWorkspace() {
     [batch, saveSpecificationMutation]
   );
 
-  const handleSaveLabelInfo = useCallback(() => {
+  const handleSaveLabelInfo = useCallback(async () => {
     if (!labelInfo || !batch) return;
 
     // Validate all mandatory fields
@@ -395,8 +425,43 @@ export default function QcInspectionWorkspace() {
       return;
     }
 
-    saveLabelInfoMutation.mutate(labelInfo);
-  }, [labelInfo, batch, saveLabelInfoMutation]);
+    // The inspection is only persisted now, after the label form is filled.
+    const payload = pendingInspectionRef.current;
+    if (!payload) {
+      toast({
+        title: 'Missing inspection',
+        description: 'The inspection could not be saved. Please re-enter the test values.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    let created;
+    try {
+      created = await createInspectionRef.current.mutateAsync(payload);
+    } catch (err) {
+      handleInspectionError(err as any);
+      return;
+    }
+
+    try {
+      await saveLabelInfoMutation.mutateAsync({
+        ...labelInfo,
+        finalBatchId: batch.finalBatchId,
+        qcInspectionId: created.inspection?.id,
+      });
+    } catch {
+      // handleLabelInfoError already surfaced the message.
+      return;
+    }
+
+    pendingInspectionRef.current = null;
+    queryClient.invalidateQueries({ queryKey: ['qc-inspections'] });
+    queryClient.invalidateQueries({ queryKey: ['qc-retest-limit'] });
+    setLabelInfoDialog(false);
+    setLabelInfo(null);
+    router.push('/qc');
+  }, [labelInfo, batch, saveLabelInfoMutation, queryClient, router, handleInspectionError]);
 
   if (loading && !batch) {
     return (
@@ -516,6 +581,10 @@ export default function QcInspectionWorkspace() {
               : undefined
           }
           showSaveButton={!isRetest}
+          inspectedBy={inspectedBy}
+          approvedBy={approvedBy}
+          onInspectedByChange={setInspectedBy}
+          onApprovedByChange={setApprovedBy}
         />
 
         {/* Retest Audit Details Table - shown only during retest */}
@@ -527,6 +596,50 @@ export default function QcInspectionWorkspace() {
               onDataChange={handleRetestAuditDataChange}
               onIsCompleteChange={setRetestAuditComplete}
             />
+
+            {/* Retest Inspected by / Approved by (mandatory) */}
+            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/60 p-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium text-amber-800">
+                    Retest Inspected by <span className="text-red-600">*</span>
+                  </Label>
+                  <Input
+                    type="text"
+                    value={inspectedBy}
+                    onChange={(e) => setInspectedBy(e.target.value)}
+                    placeholder="Enter inspector name"
+                    className={`h-9 w-full bg-white text-sm border rounded ${
+                      !inspectedBy.trim()
+                        ? 'border-red-500 ring-1 ring-red-500'
+                        : 'border-gray-300'
+                    }`}
+                  />
+                  {!inspectedBy.trim() && (
+                    <p className="text-xs text-red-600">Required</p>
+                  )}
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium text-amber-800">
+                    Retest Approved by <span className="text-red-600">*</span>
+                  </Label>
+                  <Input
+                    type="text"
+                    value={approvedBy}
+                    onChange={(e) => setApprovedBy(e.target.value)}
+                    placeholder="Enter approver name"
+                    className={`h-9 w-full bg-white text-sm border rounded ${
+                      !approvedBy.trim()
+                        ? 'border-red-500 ring-1 ring-red-500'
+                        : 'border-gray-300'
+                    }`}
+                  />
+                  {!approvedBy.trim() && (
+                    <p className="text-xs text-red-600">Required</p>
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
         )}
 
@@ -560,7 +673,12 @@ export default function QcInspectionWorkspace() {
         open={labelInfoDialog}
         onOpenChange={(open) => {
           setLabelInfoDialog(open);
-          if (!open) router.push('/qc');
+          if (!open) {
+            // Cancelled: discard the held inspection so nothing is saved.
+            pendingInspectionRef.current = null;
+            setLabelInfo(null);
+            router.push('/qc');
+          }
         }}
       >
         <DialogContent className="max-w-lg p-6 bg-white">
@@ -648,10 +766,10 @@ export default function QcInspectionWorkspace() {
             </Button>
             <Button
               onClick={handleSaveLabelInfo}
-              disabled={saveLabelInfoMutation.isPending}
+              disabled={saveLabelInfoMutation.isPending || createInspection.isPending}
               className="bg-blue-600 hover:bg-blue-700"
             >
-              {saveLabelInfoMutation.isPending ? 'Saving...' : 'Save & Print Label'}
+              {saveLabelInfoMutation.isPending || createInspection.isPending ? 'Saving...' : 'Save & Print Label'}
             </Button>
           </DialogFooter>
         </DialogContent>

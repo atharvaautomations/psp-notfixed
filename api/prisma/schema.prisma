@@ -574,6 +574,10 @@ model QcInspection {
   inspectedById Int?
   inspectedBy   User? @relation("QcInspectionInspectedBy", fields: [inspectedById], references: [id])
 
+  // Free-text sign-off captured on the Complete Inspection form.
+  inspectedByName String?
+  approvedByName  String?
+
   overallResult QcStatus?
 
   parameters QcInspectionParameter[]
