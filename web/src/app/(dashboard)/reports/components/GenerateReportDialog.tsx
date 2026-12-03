@@ -53,7 +53,7 @@ import {
   buildRequisitionReport,
 } from '@/lib/reports/builders';
 
-type ModuleKey = 'dashboard' | 'inventory' | 'inward' | 'outward' | 'requisition';
+type ModuleKey = 'dashboard' | 'inventory' | 'inward' | 'outward' | 'requisition' | 'qc';
 
 const MODULE_OPTIONS: Array<{ value: ModuleKey; label: string }> = [
   { value: 'dashboard', label: 'Dashboard' },
@@ -61,6 +61,7 @@ const MODULE_OPTIONS: Array<{ value: ModuleKey; label: string }> = [
   { value: 'inward', label: 'Inward Materials' },
   { value: 'outward', label: 'Outward Materials' },
   { value: 'requisition', label: 'Material Requisition' },
+  { value: 'qc', label: 'QC Report' },
 ];
 
 const LIST_STATUS_OPTIONS: Record<ModuleKey, Array<{ value: string; label: string }>> = {
@@ -84,6 +85,7 @@ const LIST_STATUS_OPTIONS: Record<ModuleKey, Array<{ value: string; label: strin
     { value: 'Fulfilled', label: 'Fulfilled' },
     { value: 'Cancelled', label: 'Cancelled' },
   ],
+  qc: [],
 };
 
 const SORT_OPTIONS = [
@@ -104,6 +106,7 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
   const [sort, setSort] = useState<'asc' | 'desc'>('desc');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+  const [qcQrId, setQcQrId] = useState('');
   const [format, setFormat] = useState<ExportFormat>('pdf');
   const [busy, setBusy] = useState(false);
   const { user } = useAuth();
@@ -111,6 +114,7 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
 
   const showUnit = module === 'dashboard' || module === 'inventory' || module === 'inward';
   const showListFilters = module === 'inward' || module === 'outward' || module === 'requisition';
+  const isQc = module === 'qc';
 
   // Dashboard data
   const dashboardSummary = useDashboardSummary({ unit: unitFilter });
@@ -187,11 +191,51 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
     setSort('desc');
     setDateFrom('');
     setDateTo('');
+    setQcQrId('');
   };
 
   const handleGenerate = async () => {
     try {
       setBusy(true);
+
+      if (module === 'qc') {
+        const qrId = qcQrId.trim();
+        if (!qrId) {
+          toast({
+            title: 'QC Label required',
+            description: 'Scan or enter the QC Label (FinalBatch QR, FB-...).',
+            variant: 'destructive',
+          });
+          return;
+        }
+
+        const res = await api.post(
+          '/reports/qc-traceability',
+          { qrId, generatedBy: user?.name || user?.username || 'QC User' },
+          { responseType: 'blob' }
+        );
+
+        const blob = new Blob([res.data as BlobPart], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `qc-traceability-${qrId.replace(/[^a-zA-Z0-9]+/g, '-')}-${new Date()
+          .toISOString()
+          .slice(0, 10)}.pdf`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+
+        queryClient.invalidateQueries({ queryKey: ['reports'] });
+        toast({
+          title: 'PDF export ready',
+          description: 'Your download should start automatically.',
+        });
+        onOpenChange(false);
+        return;
+      }
+
       const listFilters = { search, status, sort, dateFrom, dateTo };
 
       let report;
@@ -275,12 +319,34 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
       });
       onOpenChange(false);
     } catch (error: any) {
+      let description =
+        error?.response?.data?.message ??
+        error?.message ??
+        'Please try again.';
+
+      // The QC traceability endpoint returns a blob, so error bodies arrive as
+      // a Blob and must be read before the server message can be shown.
+      const data = error?.response?.data;
+      if (data instanceof Blob) {
+        try {
+          const text = await data.text();
+          const parsed = JSON.parse(text);
+          description = parsed?.message ?? text ?? description;
+        } catch {
+          // keep the fallback description
+        }
+      } else if (typeof data === 'string') {
+        try {
+          const parsed = JSON.parse(data);
+          description = parsed?.message ?? data;
+        } catch {
+          description = data;
+        }
+      }
+
       toast({
         title: 'Export failed',
-        description:
-          error?.response?.data?.message ??
-          error?.message ??
-          'Please try again.',
+        description,
         variant: 'destructive',
       });
     } finally {
@@ -290,7 +356,7 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg bg-white">
+      <DialogContent className="max-w-lg bg-white" aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle>Generate Report</DialogTitle>
         </DialogHeader>
@@ -311,6 +377,24 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
               </SelectContent>
             </Select>
           </div>
+
+          {isQc && (
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium text-gray-700">
+                Scan QC Label (FinalBatch QR, e.g. FB-...)
+              </label>
+              <Input
+                value={qcQrId}
+                onChange={(e) => setQcQrId(e.target.value)}
+                placeholder="Scan or enter the QC Label QR"
+              />
+              <p className="text-xs text-gray-500">
+                Only QC Labels whose Batch Disposition completed successfully (QC PASS)
+                can be exported. The report covers end-to-end traceability from inward
+                to batch disposition.
+              </p>
+            </div>
+          )}
 
           {showUnit && (
             <div className="flex flex-col gap-1.5">
@@ -403,9 +487,10 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
             </>
           )}
 
-          <div className="flex flex-col gap-1.5">
-            <label className="text-sm font-medium text-gray-700">Format</label>
-            <div className="grid grid-cols-2 gap-3">
+          {!isQc && (
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium text-gray-700">Format</label>
+              <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={() => setFormat('pdf')}
@@ -430,8 +515,9 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
                 <FileSpreadsheet className="h-4 w-4" />
                 Excel
               </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
         <DialogFooter>

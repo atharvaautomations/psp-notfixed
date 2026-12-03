@@ -83,6 +83,22 @@ export default function AlertsPage() {
     (a) => a.status === 'Cleared'
   ).length;
 
+  // Pagination state
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const pageSizeOptions = [10, 25, 50];
+
+  useEffect(() => {
+    setPage(1);
+  }, [unitFilter, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(sortedAlerts.length / pageSize));
+
+  const paginatedAlerts = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return sortedAlerts.slice(start, start + pageSize);
+  }, [sortedAlerts, page, pageSize]);
+
   const handleStatusChange = (alert: Alert, newStatus: Alert['status']) => {
     updateAlertStatus({ id: alert.id, status: newStatus });
   };
@@ -171,7 +187,7 @@ export default function AlertsPage() {
                     </td>
                   </tr>
                 ) : (
-                  sortedAlerts.map((alert) => (
+                  paginatedAlerts.map((alert) => (
                     <tr
                       key={alert.id}
                       className="border-b last:border-b-0 hover:bg-gray-50"
@@ -238,6 +254,65 @@ export default function AlertsPage() {
                 )}
               </tbody>
             </table>
+          </div>
+
+          {/* Pagination Controls */}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t pt-4">
+            <div className="text-sm text-gray-600">
+              Showing{' '}
+              <span className="font-medium">
+                {sortedAlerts.length === 0 ? 0 : (page - 1) * pageSize + 1}
+              </span>{' '}
+              to{' '}
+              <span className="font-medium">
+                {Math.min(page * pageSize, sortedAlerts.length)}
+              </span>{' '}
+              of <span className="font-medium">{sortedAlerts.length}</span> alerts
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label className="text-sm text-gray-600">Per page:</label>
+              <select
+                className="border border-gray-300 rounded px-3 py-2 text-sm bg-white"
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value))}
+              >
+                {pageSizeOptions.map((size) => (
+                  <option key={size} value={size}>
+                    {size}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={page === 1}
+                onClick={() => setPage(page - 1)}
+              >
+                Previous
+              </Button>
+              {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
+                <Button
+                  key={p}
+                  variant={page === p ? 'default' : 'outline'}
+                  size="sm"
+                  onClick={() => setPage(p)}
+                >
+                  {p}
+                </Button>
+              ))}
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={page === totalPages || totalPages === 0}
+                onClick={() => setPage(page + 1)}
+              >
+                Next
+              </Button>
+            </div>
           </div>
         </Card>
       </Section>

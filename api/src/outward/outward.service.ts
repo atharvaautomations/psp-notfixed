@@ -326,6 +326,31 @@ export class OutwardService {
         },
       });
 
+      // Also record an outward-module log so the entry appears under the
+      // Outward filter on the History page.
+      await tx.activityLog.create({
+        data: {
+          moduleType: 'outward',
+          activityType: 'entry_creation',
+          referenceId: outward.id.toString(),
+          bagNumber: requiredBags,
+          grnNumber: inward.grnNumber || null,
+          userId: userInfo.userId,
+          username: userInfo.username,
+          status: 'Success',
+          metadata: {
+            outwardId: outward.id,
+            requisitionId: requisitionId,
+            materialName: inward.materialName,
+            supplierName: inward.supplierName,
+            quantity: requisition.requiredQuantity,
+            unit: requisition.unit,
+            issuedTo: outward.issuedTo,
+            bagsIssued: requiredBags,
+          },
+        },
+      });
+
       return outward;
     });
   }
