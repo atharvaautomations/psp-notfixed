@@ -1,6 +1,23 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import type { ReportPayload, ReportTable } from '../export/export.types';
+
+function extractExecutionCode(qrId: string): string {
+  if (!qrId) return qrId;
+
+  // BW-QR format: BW-{executionCode}-B{batchNumber}-I{ingredientNumber}
+  // e.g. BW-EXE-26334-0001-B02-I01 -> EXE-26334-0001
+  const bwMatch = qrId.match(/^BW-(.+)-B\d+-I\d+$/);
+  if (bwMatch) {
+    return bwMatch[1];
+  }
+
+  return qrId;
+}
 
 export interface CreateGeneratedReportInput {
   title: string;
@@ -431,6 +448,476 @@ export class ReportsService {
         { label: 'Ingredients Used', value: ingredients.length },
         { label: 'Inward Batches', value: new Set(inwardRows.map((r) => r.inwardBatchNumber)).size },
         { label: 'QC Attempts', value: finalBatch.qcInspections.length },
+      ],
+      tables,
+    };
+  }
+
+  async getCompletedExecutions() {
+    const executions = await this.prisma.execution.findMany({
+      where: { status: 'COMPLETED' },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        executionCode: true,
+        recipeCode: true,
+        recipeName: true,
+        totalBatches: true,
+        status: true,
+        mode: true,
+        operatorName: true,
+        createdAt: true,
+        batches: {
+          orderBy: { batchNumber: 'asc' },
+          select: { batchNumber: true, status: true },
+        },
+      },
+    });
+
+    return executions.map((e) => ({
+      executionCode: e.executionCode,
+      recipeCode: e.recipeCode,
+      recipeName: e.recipeName,
+      totalBatches: e.totalBatches,
+      status: e.status,
+      mode: e.mode,
+      operatorName: e.operatorName,
+      createdAt: e.createdAt,
+      batchCount: e.batches.length,
+    }));
+  }
+
+  async getExecutionBatches(executionCode: string) {
+    const code = extractExecutionCode(executionCode);
+    const execution = await this.prisma.execution.findUnique({
+      where: { executionCode: code },
+      select: {
+        executionCode: true,
+        recipeCode: true,
+        recipeName: true,
+        totalBatches: true,
+        status: true,
+        mode: true,
+        operatorName: true,
+        batches: {
+          orderBy: { batchNumber: 'asc' },
+          select: {
+            batchNumber: true,
+            status: true,
+            startedAt: true,
+            completedAt: true,
+          },
+        },
+      },
+    });
+
+    if (!execution) {
+      throw new NotFoundException(
+        `Execution not found for label "${executionCode}".`
+      );
+    }
+
+    if (execution.status !== 'COMPLETED') {
+      throw new BadRequestException(
+        `Execution "${executionCode}" is not completed (status: ${execution.status}). Only completed executions can be reported.`
+      );
+    }
+
+    return {
+      executionCode: execution.executionCode,
+      recipeCode: execution.recipeCode,
+      recipeName: execution.recipeName,
+      totalBatches: execution.totalBatches,
+      status: execution.status,
+      mode: execution.mode,
+      operatorName: execution.operatorName,
+      batches: execution.batches.map((b) => ({
+        batchNumber: b.batchNumber,
+        status: b.status,
+        startedAt: b.startedAt,
+        completedAt: b.completedAt,
+      })),
+    };
+  }
+
+  async buildExecutionTraceabilityReport(
+    executionCode: string,
+    scope: 'all' | 'batch',
+    batchNumber?: number
+  ): Promise<ReportPayload> {
+    const code = extractExecutionCode(executionCode);
+    const execution = await this.prisma.execution.findUnique({
+      where: { executionCode: code },
+      include: {
+        recipe: true,
+        operator: true,
+        batches: {
+          orderBy: { batchNumber: 'asc' },
+          include: {
+            ingredients: { orderBy: { stepSequence: 'asc' } },
+            kneaderExecution: true,
+            masterBatch: true,
+            mixingExecution: true,
+            finalBatch: {
+              include: {
+                qcInspections: {
+                  where: { isDraft: false },
+                  orderBy: [{ attemptNumber: 'desc' }, { testedAt: 'desc' }],
+                  include: {
+                    parameters: {
+                      include: { batchSpecificationParameter: true },
+                    },
+                  },
+                },
+                qcReleaseInfo: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!execution) {
+      throw new NotFoundException(
+        `Execution not found for label "${executionCode}".`
+      );
+    }
+
+    if (execution.status !== 'COMPLETED') {
+      throw new BadRequestException(
+        `Execution "${executionCode}" is not completed (status: ${execution.status}). Only completed executions can be exported.`
+      );
+    }
+
+    let batches = execution.batches;
+    if (scope === 'batch' && batchNumber !== undefined) {
+      batches = batches.filter((b) => b.batchNumber === batchNumber);
+      if (batches.length === 0) {
+        throw new NotFoundException(
+          `Batch ${batchNumber} not found in execution "${executionCode}".`
+        );
+      }
+    }
+
+    const tables: ReportTable[] = [];
+
+    // 1. Execution Overview
+    tables.push({
+      title: '1. Execution Overview',
+      columns: [
+        { header: 'Field', key: 'field', width: 1.4 },
+        { header: 'Value', key: 'value', width: 2.6 },
+      ],
+      rows: [
+        {
+          field: 'Execution Label',
+          value: execution.executionCode ?? '-',
+        },
+        {
+          field: 'Recipe',
+          value: `${execution.recipe?.recipeCode ?? '-'} - ${execution.recipe?.name ?? '-'}`,
+        },
+        { field: 'Mode', value: execution.mode ?? '-' },
+        { field: 'Total Batches', value: String(execution.totalBatches ?? '-') },
+        { field: 'Status', value: execution.status ?? '-' },
+        {
+          field: 'Operator',
+          value:
+            execution.operatorName ??
+            execution.operator?.name ??
+            execution.operator?.username ??
+            '-',
+        },
+        {
+          field: 'Production Batch No.',
+          value: execution.productionBatchNumber ?? '-',
+        },
+        { field: 'Created At', value: execution.createdAt ?? '-' },
+        {
+          field: 'Scope',
+          value:
+            scope === 'batch' ? `Batch ${batchNumber}` : 'All Batches',
+        },
+      ],
+    });
+
+    // 2. Batches Summary
+    tables.push({
+      title: '2. Batches Summary',
+      note: `${batches.length} batch(es)${
+        scope === 'batch' ? ' (selected)' : ''
+      }`,
+      columns: [
+        { header: 'Batch No.', key: 'batchNumber', width: 0.8, align: 'center' },
+        { header: 'Status', key: 'status', width: 1 },
+        { header: 'Kneader', key: 'kneaderStatus', width: 0.9 },
+        { header: 'Mixing', key: 'mixingStatus', width: 0.8 },
+        { header: 'Started At', key: 'startedAt', width: 1.1 },
+        { header: 'Completed At', key: 'completedAt', width: 1.1 },
+      ],
+      rows: batches.map((b) => ({
+        batchNumber: b.batchNumber,
+        status: b.status,
+        kneaderStatus: b.kneaderExecution?.status ?? '-',
+        mixingStatus: b.mixingExecution?.status ?? '-',
+        startedAt: b.startedAt ?? '-',
+        completedAt: b.completedAt ?? '-',
+      })),
+    });
+
+    // Per-batch details
+    for (const batch of batches) {
+      // Ingredients & Weighing
+      const ingredientRows = batch.ingredients.map((item) => ({
+        step: item.stepSequence,
+        type: item.stepType,
+        batchType: item.batchType,
+        ingredient: item.ingredientName,
+        material: item.materialName,
+        expected: item.expectedQuantity ?? '-',
+        actual: item.actualQuantity ?? '-',
+        tolerance: item.tolerance ?? '-',
+        unit: item.unit,
+        status: item.status,
+        weighedAt: item.weighedAt ?? '-',
+        completedAt: item.completedAt ?? '-',
+      }));
+
+      tables.push({
+        title: `3. Batch ${batch.batchNumber} - Ingredients & Weighing`,
+        columns: [
+          { header: 'Step', key: 'step', width: 0.6, align: 'center' },
+          { header: 'Type', key: 'type', width: 0.8 },
+          { header: 'Batch Type', key: 'batchType', width: 0.9 },
+          { header: 'Ingredient', key: 'ingredient', width: 1.4 },
+          { header: 'Material', key: 'material', width: 1.3 },
+          { header: 'Expected', key: 'expected', width: 0.9, align: 'right' },
+          { header: 'Actual', key: 'actual', width: 0.8, align: 'right' },
+          { header: 'Tolerance', key: 'tolerance', width: 0.9, align: 'right' },
+          { header: 'Unit', key: 'unit', width: 0.6, align: 'center' },
+          { header: 'Status', key: 'status', width: 0.8 },
+          { header: 'Weighed At', key: 'weighedAt', width: 1 },
+          { header: 'Completed At', key: 'completedAt', width: 1 },
+        ],
+        rows: ingredientRows,
+      });
+
+      // Process Execution
+      const kneader = batch.kneaderExecution;
+      const mixing = batch.mixingExecution;
+      const master = batch.masterBatch;
+      const final = batch.finalBatch;
+
+      const processRows = [];
+      if (kneader) {
+        processRows.push(
+          { stage: 'Kneader', field: 'Status', value: kneader.status ?? '-' },
+          {
+            stage: 'Kneader',
+            field: 'Batch Type',
+            value: kneader.currentBatchType ?? '-',
+          },
+          {
+            stage: 'Kneader',
+            field: 'Current Step',
+            value: kneader.currentStepSequence ?? '-',
+          },
+          {
+            stage: 'Kneader',
+            field: 'Recipe Written',
+            value: kneader.recipeWritten ? 'Yes' : 'No',
+          }
+        );
+      }
+      if (mixing) {
+        processRows.push(
+          { stage: 'Mixing', field: 'Status', value: mixing.status ?? '-' },
+          {
+            stage: 'Mixing',
+            field: 'Batch Type',
+            value: mixing.currentBatchType ?? '-',
+          },
+          {
+            stage: 'Mixing',
+            field: 'Current Stage',
+            value: mixing.currentStageSequence ?? '-',
+          },
+          { stage: 'Mixing', field: 'Started At', value: mixing.startedAt ?? '-' },
+          {
+            stage: 'Mixing',
+            field: 'Completed At',
+            value: mixing.completedAt ?? '-',
+          }
+        );
+      }
+      if (master) {
+        processRows.push(
+          { stage: 'Master Batch', field: 'QR', value: master.qrId ?? '-' },
+          { stage: 'Master Batch', field: 'Status', value: master.status ?? '-' },
+          {
+            stage: 'Master Batch',
+            field: 'Created At',
+            value: master.createdAt ?? '-',
+          },
+          {
+            stage: 'Master Batch',
+            field: 'Consumed At',
+            value: master.consumedAt ?? '-',
+          }
+        );
+      }
+      if (final) {
+        processRows.push(
+          { stage: 'Final Batch', field: 'QR', value: final.qrId ?? '-' },
+          { stage: 'Final Batch', field: 'Status', value: final.status ?? '-' },
+          {
+            stage: 'Final Batch',
+            field: 'Mixing Completed',
+            value: final.mixingCompletedAt ?? '-',
+          },
+          { stage: 'Final Batch', field: 'Expiry Date', value: final.expiryDate ?? '-' }
+        );
+      }
+
+      tables.push({
+        title: `4. Batch ${batch.batchNumber} - Process Execution`,
+        columns: [
+          { header: 'Stage', key: 'stage', width: 1.1 },
+          { header: 'Field', key: 'field', width: 1.4 },
+          { header: 'Value', key: 'value', width: 2.5 },
+        ],
+        rows: processRows,
+      });
+
+      // QC Inspection (only if finalBatch exists)
+      if (final) {
+        const inspections = final.qcInspections ?? [];
+        const latest = inspections[0];
+        const latestResult = latest
+          ? latest.overallResult ?? latest.status ?? '-'
+          : '-';
+        const release = final.qcReleaseInfo?.[0];
+
+        tables.push({
+          title: `5. Batch ${batch.batchNumber} - QC Inspection`,
+          columns: [
+            { header: 'Field', key: 'field', width: 1.4 },
+            { header: 'Value', key: 'value', width: 2.6 },
+          ],
+          rows: [
+            { field: 'QC Attempts', value: String(inspections.length) },
+            {
+              field: 'Latest Overall Result',
+              value: latestResult,
+            },
+            {
+              field: 'Batch Disposition',
+              value: release ? 'COMPLETED' : 'PENDING',
+            },
+            ...(release
+              ? [
+                  {
+                    field: 'Released By',
+                    value: release.releasedBy,
+                  },
+                  {
+                    field: 'Approved By',
+                    value: release.approvedBy,
+                  },
+                  {
+                    field: 'Supervisor',
+                    value: release.supervisorName,
+                  },
+                  {
+                    field: 'Release Date/Time',
+                    value: release.releaseDateTime,
+                  },
+                ]
+              : []),
+          ],
+        });
+
+        // QC Parameter Results per attempt
+        const paramRows = inspections
+          .slice()
+          .sort((a, b) => a.attemptNumber - b.attemptNumber)
+          .flatMap((inspection) =>
+            inspection.parameters.map((parameter) => {
+              const target =
+                parameter.targetValue ??
+                parameter.batchSpecificationParameter?.targetValue ??
+                null;
+              const actual = parameter.actualValue ?? null;
+              const tolerance =
+                parameter.batchSpecificationParameter?.tolerance;
+              const result = parameter.result ?? '-';
+              const hasData =
+                target !== null ||
+                actual !== null ||
+                result !== '-' ||
+                (tolerance !== null && tolerance !== undefined) ||
+                (parameter.observations &&
+                  parameter.observations.trim() !== '');
+              return {
+                attempt: inspection.attemptNumber,
+                parameter:
+                  parameter.batchSpecificationParameter?.name ||
+                  parameter.specificationText ||
+                  '-',
+                unit:
+                  parameter.unit ??
+                  parameter.batchSpecificationParameter?.unit ??
+                  '-',
+                target:
+                  target !== null ? Number(target).toFixed(2) : '-',
+                tolerance:
+                  tolerance !== null && tolerance !== undefined
+                    ? Number(tolerance).toFixed(2)
+                    : '-',
+                actual: actual ? String(actual) : '-',
+                result,
+                observations: parameter.observations ?? '-',
+                _hasData: hasData,
+              };
+            })
+          )
+          .filter((row) => row._hasData)
+          .map(({ _hasData, ...row }) => row);
+
+        if (paramRows.length > 0) {
+          tables.push({
+            title: `6. Batch ${batch.batchNumber} - QC Parameter Results`,
+            columns: [
+              { header: 'Attempt', key: 'attempt', width: 0.7, align: 'center' },
+              { header: 'Parameter', key: 'parameter', width: 1.5 },
+              { header: 'Unit', key: 'unit', width: 0.6, align: 'center' },
+              { header: 'Target', key: 'target', width: 0.9, align: 'right' },
+              { header: 'Tolerance', key: 'tolerance', width: 0.9, align: 'right' },
+              { header: 'Actual', key: 'actual', width: 0.9, align: 'right' },
+              { header: 'Result', key: 'result', width: 0.8 },
+              { header: 'Observations', key: 'observations', width: 1.8 },
+            ],
+            rows: paramRows,
+          });
+        }
+      }
+    }
+
+    return {
+      title: 'Execution Traceability Report',
+      subtitle: `End-to-end execution report - ${execution.executionCode ?? executionCode}`,
+      fileName: `execution-traceability-${(
+        execution.executionCode ?? executionCode
+      ).replace(/[^a-zA-Z0-9]+/g, '-')}`,
+      filters: [
+        `Execution: ${execution.executionCode ?? executionCode}`,
+        `Scope: ${scope === 'batch' ? `Batch ${batchNumber}` : 'All Batches'}`,
+        `Execution Status: ${execution.status}`,
+      ],
+      kpis: [
+        { label: 'Execution Code', value: execution.executionCode ?? '-' },
+        { label: 'Total Batches', value: String(execution.totalBatches ?? '-') },
+        { label: 'Batches in Report', value: batches.length },
+        { label: 'Status', value: execution.status ?? '-' },
       ],
       tables,
     };

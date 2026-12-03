@@ -1,7 +1,7 @@
 'use client';
 
-import { useMemo, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileSpreadsheet, FileText, Loader2 } from 'lucide-react';
 
 import {
@@ -53,7 +53,7 @@ import {
   buildRequisitionReport,
 } from '@/lib/reports/builders';
 
-type ModuleKey = 'dashboard' | 'inventory' | 'inward' | 'outward' | 'requisition' | 'qc';
+type ModuleKey = 'dashboard' | 'inventory' | 'inward' | 'outward' | 'requisition' | 'qc' | 'execution';
 
 const MODULE_OPTIONS: Array<{ value: ModuleKey; label: string }> = [
   { value: 'dashboard', label: 'Dashboard' },
@@ -62,6 +62,7 @@ const MODULE_OPTIONS: Array<{ value: ModuleKey; label: string }> = [
   { value: 'outward', label: 'Outward Materials' },
   { value: 'requisition', label: 'Material Requisition' },
   { value: 'qc', label: 'QC Report' },
+  { value: 'execution', label: 'Execution' },
 ];
 
 const LIST_STATUS_OPTIONS: Record<ModuleKey, Array<{ value: string; label: string }>> = {
@@ -86,6 +87,7 @@ const LIST_STATUS_OPTIONS: Record<ModuleKey, Array<{ value: string; label: strin
     { value: 'Cancelled', label: 'Cancelled' },
   ],
   qc: [],
+  execution: [],
 };
 
 const SORT_OPTIONS = [
@@ -112,9 +114,19 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
   const { user } = useAuth();
   const queryClient = useQueryClient();
 
+  // Execution report state
+  const [executionQrId, setExecutionQrId] = useState('');
+  const [executionScanning, setExecutionScanning] = useState(false);
+  const [executionBatches, setExecutionBatches] = useState<Array<{ batchNumber: number; status: string; startedAt?: string; completedAt?: string }>>([]);
+  const [reportScope, setReportScope] = useState<'all' | 'batch'>('all');
+  const [selectedBatchNumber, setSelectedBatchNumber] = useState<number | null>(null);
+
   const showUnit = module === 'dashboard' || module === 'inventory' || module === 'inward';
   const showListFilters = module === 'inward' || module === 'outward' || module === 'requisition';
   const isQc = module === 'qc';
+  const isExecution = module === 'execution';
+
+  const showBatchSelection = isExecution && executionBatches.length > 0;
 
   // Dashboard data
   const dashboardSummary = useDashboardSummary({ unit: unitFilter });
@@ -140,6 +152,28 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
   // Requisition data
   const requisitionList = useRequisitionList();
 
+  // Execution data
+  const { data: completedExecutions = [], isLoading: executionsLoading } = useQuery<
+    Array<{
+      executionCode: string;
+      recipeCode: string | null;
+      recipeName: string | null;
+      totalBatches: number | null;
+      status: string;
+      mode: string;
+      operatorName: string | null;
+      createdAt: string;
+      batchCount: number;
+    }>
+  >({
+    queryKey: ['reports', 'executions', 'completed'],
+    queryFn: async () => {
+      const res = await api.get('/reports/executions');
+      return Array.isArray(res.data) ? res.data : [];
+    },
+    enabled: isExecution,
+  });
+
   const loading = useMemo(() => {
     switch (module) {
       case 'dashboard':
@@ -163,6 +197,8 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
         return outwardData.isLoading || outwardAnalytics.isLoading || pendingRequisitions.isLoading;
       case 'requisition':
         return requisitionList.isLoading;
+      case 'execution':
+        return executionsLoading || executionScanning;
       default:
         return false;
     }
@@ -182,7 +218,60 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
     outwardAnalytics.isLoading,
     pendingRequisitions.isLoading,
     requisitionList.isLoading,
+    executionsLoading,
+    executionScanning,
   ]);
+
+  // Fetch batches when an execution is selected from the dropdown
+  useEffect(() => {
+    const fetchBatches = async () => {
+      const executionCode = executionQrId.trim();
+      if (!executionCode || !isExecution) {
+        setExecutionBatches([]);
+        return;
+      }
+
+      setExecutionScanning(true);
+      try {
+        const res = await api.get(`/reports/execution/batches`, {
+          params: { executionCode },
+        });
+        const data = res.data ?? {};
+        setExecutionBatches(Array.isArray(data.batches) ? data.batches : []);
+        if (!data.batches?.length) {
+          toast({
+            title: 'No batches found',
+            description: `Execution "${executionCode}" has no batches.`,
+            variant: 'destructive',
+          });
+        }
+      } catch (error: any) {
+        setExecutionBatches([]);
+        let description =
+          error?.response?.data?.message ??
+          error?.message ??
+          'Failed to load execution batches.';
+        const errData = error?.response?.data;
+        if (typeof errData === 'string') {
+          try {
+            const parsed = JSON.parse(errData);
+            description = parsed?.message ?? errData;
+          } catch {
+            description = errData;
+          }
+        }
+        toast({
+          title: 'Invalid Execution Label',
+          description,
+          variant: 'destructive',
+        });
+      } finally {
+        setExecutionScanning(false);
+      }
+    };
+
+    fetchBatches();
+  }, [executionQrId, isExecution]);
 
   const handleModuleChange = (value: string) => {
     setModule(value as ModuleKey);
@@ -192,6 +281,10 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
     setDateFrom('');
     setDateTo('');
     setQcQrId('');
+    setExecutionQrId('');
+    setExecutionBatches([]);
+    setReportScope('all');
+    setSelectedBatchNumber(null);
   };
 
   const handleGenerate = async () => {
@@ -222,6 +315,50 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
         link.download = `qc-traceability-${qrId.replace(/[^a-zA-Z0-9]+/g, '-')}-${new Date()
           .toISOString()
           .slice(0, 10)}.pdf`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+
+        queryClient.invalidateQueries({ queryKey: ['reports'] });
+        toast({
+          title: 'PDF export ready',
+          description: 'Your download should start automatically.',
+        });
+        onOpenChange(false);
+        return;
+      }
+
+      if (module === 'execution') {
+        const executionCode = executionQrId.trim();
+        if (!executionCode) {
+          toast({
+            title: 'Execution Label required',
+            description: 'Scan or enter the Execution Label QR (e.g. EXE-...).',
+            variant: 'destructive',
+          });
+          return;
+        }
+
+        const scope = reportScope === 'batch' ? selectedBatchNumber : null;
+
+        const res = await api.post(
+          '/reports/execution-traceability',
+          {
+            executionCode,
+            generatedBy: user?.name || user?.username || 'QC User',
+            reportScope: reportScope === 'batch' ? 'batch' : 'all',
+            batchNumber: scope,
+          },
+          { responseType: 'blob' }
+        );
+
+        const blob = new Blob([res.data as BlobPart], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        const stamp = new Date().toISOString().slice(0, 10);
+        link.download = `execution-traceability-${executionCode.replace(/[^a-zA-Z0-9]+/g, '-')}${scope ? `-batch-${scope}` : ''}-${stamp}.pdf`;
         document.body.appendChild(link);
         link.click();
         link.remove();
@@ -396,6 +533,131 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
             </div>
           )}
 
+          {isExecution && (
+            <>
+              <div className="flex flex-col gap-1.5">
+                <label className="text-sm font-medium text-gray-700">
+                  Select Completed Execution
+                </label>
+                <Select
+                  value={executionQrId}
+                  onValueChange={(value) => {
+                    setExecutionQrId(value);
+                    setExecutionBatches([]);
+                    setReportScope('all');
+                    setSelectedBatchNumber(null);
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Select an execution" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {completedExecutions.length === 0 ? (
+                      <div className="px-2 py-2 text-xs text-gray-400">
+                        No completed executions available
+                      </div>
+                    ) : (
+                      completedExecutions.map((execution) => (
+                        <SelectItem
+                          key={execution.executionCode}
+                          value={execution.executionCode}
+                        >
+                          {execution.executionCode}
+                          {execution.recipeCode && (
+                            <>
+                              - {execution.recipeCode}
+                              {execution.recipeName && ` (${execution.recipeName})`}
+                            </>
+                          )}
+                          {execution.totalBatches !== null && (
+                            <>
+                              • {execution.totalBatches} batch(es)
+                            </>
+                          )}
+                          <span className="text-xs text-gray-500 block">
+                            Created: {new Date(execution.createdAt).toLocaleDateString()}
+                            {execution.operatorName ? ` | Operator: ${execution.operatorName}` : ''}
+                          </span>
+                        </SelectItem>
+                      ))
+                    )}
+                  </SelectContent>
+                </Select>
+                {completedExecutions.length === 0 && (
+                  <p className="text-xs text-gray-500">
+                    No completed executions found. Complete an execution first
+                    to generate its report.
+                  </p>
+                )}
+              </div>
+
+              {showBatchSelection && (
+                <div className="flex flex-col gap-1.5 pt-3 border-t border-gray-100">
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-sm font-medium text-gray-700">Batch</label>
+                    <Select
+                      value={
+                        selectedBatchNumber === null
+                          ? ''
+                          : String(selectedBatchNumber)
+                      }
+                      onValueChange={(value) =>
+                        setSelectedBatchNumber(value ? Number(value) : null)
+                      }
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select a batch" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {executionBatches.map((batch) => (
+                          <SelectItem key={batch.batchNumber} value={String(batch.batchNumber)}>
+                            Batch {batch.batchNumber} ({batch.status})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <label className="text-sm font-medium text-gray-700">Report Scope</label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="radio"
+                        checked={reportScope === 'all'}
+                        onChange={() => {
+                          setReportScope('all');
+                          setSelectedBatchNumber(null);
+                        }}
+                        className="h-4 w-4 text-blue-600 border-gray-300 focus:ring-blue-500"
+                      />
+                      <span className="text-sm font-medium text-gray-700">
+                        Full execution report (all batches)
+                      </span>
+                    </div>
+                    {executionBatches.length > 1 && (
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="radio"
+                          checked={reportScope === 'batch' && selectedBatchNumber !== null}
+                          onChange={() => setReportScope('batch')}
+                          className="h-4 w-4 text-blue-600 border-gray-300 focus:ring-blue-500"
+                        />
+                        <span className="text-sm font-medium text-gray-700">
+                          Selected batch only
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <p className="text-xs text-gray-500">
+                    Choose <b>Full execution report</b> to include every batch in
+                    this execution, or pick a single batch for its own report.
+                  </p>
+                </div>
+              )}
+            </>
+          )}
+
           {showUnit && (
             <div className="flex flex-col gap-1.5">
               <label className="text-sm font-medium text-gray-700">Unit</label>
@@ -487,7 +749,7 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
             </>
           )}
 
-          {!isQc && (
+          {!isQc && !isExecution && (
             <div className="flex flex-col gap-1.5">
               <label className="text-sm font-medium text-gray-700">Format</label>
               <div className="grid grid-cols-2 gap-3">
