@@ -4,10 +4,18 @@ import api from '@/lib/api';
 import { toast } from '@/components/ui/use-toast';
 
 import { useParams, useRouter } from 'next/navigation';
-import { CheckCircle2, Circle, Printer, ChevronDown, ChevronRight } from 'lucide-react';
+import {
+  CheckCircle2,
+  Circle,
+  Printer,
+  ChevronDown,
+  ChevronRight,
+  Info,
+} from 'lucide-react';
 
 import { Header, PageContainer } from '@/components/global';
 import { useExecutionTrackingDetail } from '@/hooks/useExecutionTrackingDetail';
+import { IngredientTraceabilityDialog } from './components/IngredientTraceabilityDialog';
 
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -45,16 +53,18 @@ function statusBadge(status?: string) {
 function IngredientCheck({
   ingredient,
   completed,
+  onClick,
 }: {
   ingredient: any;
   completed: boolean;
+  onClick?: () => void;
 }) {
-  return (
-    <div className="flex items-center gap-3 rounded-md border px-3 py-2">
+  const content = (
+    <>
       {completed ? (
-        <CheckCircle2 className="h-5 w-5 text-green-600" />
+        <CheckCircle2 className="h-5 w-5 shrink-0 text-green-600" />
       ) : (
-        <Circle className="h-5 w-5 text-gray-300" />
+        <Circle className="h-5 w-5 shrink-0 text-gray-300" />
       )}
 
       <span
@@ -66,6 +76,31 @@ function IngredientCheck({
       >
         {ingredient.ingredientCode} - {ingredient.ingredientName}
       </span>
+
+      {onClick && (
+        <span className="ml-auto flex items-center gap-1 text-xs font-medium text-blue-600">
+          <Info className="h-3.5 w-3.5" />
+          Traceability
+        </span>
+      )}
+    </>
+  );
+
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className="flex w-full items-center gap-3 rounded-md border border-gray-200 bg-white px-3 py-2 text-left transition-colors hover:border-blue-300 hover:bg-blue-50/50 focus:outline-none focus:ring-2 focus:ring-blue-200"
+      >
+        {content}
+      </button>
+    );
+  }
+
+  return (
+    <div className="flex items-center gap-3 rounded-md border px-3 py-2">
+      {content}
     </div>
   );
 }
@@ -83,7 +118,17 @@ function ProgressBar({ value }: { value: number }) {
   );
 }
 
-function ProcessSection({ title, data, completionDate }: { title: string; data: any; completionDate?: string | null }) {
+function ProcessSection({
+  title,
+  data,
+  completionDate,
+  onIngredientClick,
+}: {
+  title: string;
+  data: any;
+  completionDate?: string | null;
+  onIngredientClick?: (ingredientId: number) => void;
+}) {
   if (!data) {
     return null;
   }
@@ -177,6 +222,11 @@ function ProcessSection({ title, data, completionDate }: { title: string; data: 
                 key={ingredient.id}
                 ingredient={ingredient}
                 completed={ingredient.completed}
+                onClick={
+                  onIngredientClick
+                    ? () => onIngredientClick(ingredient.id)
+                    : undefined
+                }
               />
             ))
           )}
@@ -212,6 +262,16 @@ export default function ExecutionTrackingPage() {
     isLoading,
     isError,
   } = useExecutionTrackingDetail(id);
+
+  const [traceIngredientId, setTraceIngredientId] = React.useState<
+    number | null
+  >(null);
+
+  // Traceability is only meaningful once every batch has completed.
+  const onIngredientClick =
+    execution?.status === 'COMPLETED'
+      ? (ingredientId: number) => setTraceIngredientId(ingredientId)
+      : undefined;
 
   if (isLoading) {
     return (
@@ -316,15 +376,31 @@ export default function ExecutionTrackingPage() {
 
         <div className="space-y-2">
           {execution.batches.map((batch: any) => (
-            <BatchCard key={batch.id} batch={batch} />
+            <BatchCard
+              key={batch.id}
+              batch={batch}
+              onIngredientClick={onIngredientClick}
+            />
           ))}
         </div>
       </div>
+
+      <IngredientTraceabilityDialog
+        executionId={id}
+        ingredientId={traceIngredientId}
+        onClose={() => setTraceIngredientId(null)}
+      />
     </PageContainer>
   );
 }
 
-function BatchCard({ batch }: { batch: any }) {
+function BatchCard({
+  batch,
+  onIngredientClick,
+}: {
+  batch: any;
+  onIngredientClick?: (ingredientId: number) => void;
+}) {
   const [expanded, setExpanded] = React.useState(false);
 
   async function reprintMasterBatch(qrId: string, batchNumber: number) {
@@ -476,6 +552,11 @@ function BatchCard({ batch }: { batch: any }) {
                   key={ingredient.id}
                   ingredient={ingredient}
                   completed={ingredient.weighed}
+                  onClick={
+                    onIngredientClick
+                      ? () => onIngredientClick(ingredient.id)
+                      : undefined
+                  }
                 />
               ))}
             </div>
@@ -488,6 +569,7 @@ function BatchCard({ batch }: { batch: any }) {
                 title="Master Batch"
                 data={batch.masterBatch}
                 completionDate={batch.masterBatchCompletedAt || null}
+                onIngredientClick={onIngredientClick}
               />
             </div>
           )}
@@ -499,6 +581,7 @@ function BatchCard({ batch }: { batch: any }) {
                 title="Final Batch"
                 data={batch.finalBatch}
                 completionDate={batch.finalBatchCompletedAt || null}
+                onIngredientClick={onIngredientClick}
               />
             </div>
           )}

@@ -660,6 +660,201 @@ export class ExecutionService {
     };
   }
 
+  /**
+   * Full traceability for a single execution ingredient of a COMPLETED
+   * execution: inward lots / GRN numbers, weighing data, batch context and the
+   * produced master & final batch QRs.
+   *
+   * Inward stock is tracked per lot (not per bin bag), so the GRN split is
+   * derived with a FIFO (earliest expiry first) allocation of the ingredient's
+   * recipe quantity over the inward lots of the same material. When the first
+   * lot cannot cover the requirement the remainder is allocated to the next
+   * lot, which is why one ingredient can resolve to several GRN numbers.
+   */
+  async getIngredientTraceability(executionId: number, ingredientId: number) {
+    const execution = await this.prisma.execution.findUnique({
+      where: { id: executionId },
+      include: {
+        recipe: { select: { workflow: true } },
+        operator: { select: { name: true, username: true } },
+        batches: {
+          orderBy: { batchNumber: 'asc' },
+          include: {
+            masterBatch: true,
+            finalBatch: true,
+            ingredients: { where: { id: ingredientId } },
+          },
+        },
+      },
+    });
+
+    if (!execution) {
+      throw new NotFoundException('Execution not found.');
+    }
+
+    if (execution.status !== ExecutionStatus.COMPLETED) {
+      throw new BadRequestException(
+        'Ingredient traceability is available only for fully completed executions.'
+      );
+    }
+
+    const batch = execution.batches.find(
+      (item) => item.ingredients.length > 0
+    );
+    const ingredient = batch?.ingredients[0];
+
+    if (!batch || !ingredient) {
+      throw new NotFoundException(
+        'Ingredient not found in this execution.'
+      );
+    }
+
+    const completedBatches = execution.batches.filter(
+      (item) => item.status === BatchExecutionStatus.COMPLETED
+    ).length;
+
+    // Inward lots of the same material, earliest expiry first (FIFO).
+    const lots = await this.prisma.inwardEntry.findMany({
+      where: { materialName: ingredient.materialName },
+      orderBy: [{ expDate: 'asc' }, { createdAt: 'asc' }],
+      include: {
+        qrCodes: {
+          orderBy: { bagNo: 'asc' },
+          select: {
+            qrId: true,
+            bagNo: true,
+            state: true,
+            scannedAtProduction: true,
+            consumedAt: true,
+          },
+        },
+      },
+    });
+
+    const requiredQuantity = Number(ingredient.expectedQuantity) || 0;
+    const zeroDecimal = (value: number) =>
+      Math.round(value * 1000) / 1000;
+
+    let remaining = requiredQuantity;
+
+    const grns = lots
+      .map((lot) => {
+        const lotQuantity = Number(lot.quantity) || 0;
+        const allocated =
+          remaining > 0 ? Math.min(lotQuantity, remaining) : 0;
+
+        remaining = zeroDecimal(remaining - allocated);
+
+        return {
+          inwardId: lot.id,
+          grnNumber: lot.grnNumber,
+          grnDate: lot.grnDate,
+          inwardBatchNumber: lot.batchNumber,
+          supplierName: lot.supplierName,
+          materialName: lot.materialName,
+          inwardQuantity: lotQuantity,
+          unit: lot.unit,
+          bagWeight: lot.bagWeight,
+          mfgDate: lot.mfgDate,
+          expDate: lot.expDate,
+          allocatedQuantity: zeroDecimal(allocated),
+          used: allocated > 0,
+          bags: lot.qrCodes.map((qr) => ({
+            qrId: qr.qrId,
+            bagNo: qr.bagNo,
+            state: qr.state,
+            scannedAtProduction: qr.scannedAtProduction,
+            consumedAt: qr.consumedAt,
+          })),
+        };
+      })
+      .filter((lot) => lot.allocatedQuantity > 0);
+
+    const allocatedQuantity = zeroDecimal(
+      grns.reduce((total, lot) => total + lot.allocatedQuantity, 0)
+    );
+
+    const bin = await this.prisma.binAssignment.findUnique({
+      where: { ingredientId: ingredient.ingredientId },
+      select: {
+        binNumber: true,
+        currentQuantity: true,
+        unit: true,
+      },
+    });
+
+    return {
+      execution: {
+        id: execution.id,
+        executionCode: execution.executionCode,
+        status: execution.status,
+        mode: execution.mode,
+        recipeCode: execution.recipeCode,
+        recipeName: execution.recipeName,
+        recipeVersion: execution.recipeVersion,
+        workflow: execution.recipe?.workflow ?? null,
+        totalBatches: execution.totalBatches,
+        completedBatches,
+        productionBatchNumber: execution.productionBatchNumber,
+        operatorName:
+          execution.operatorName ??
+          execution.operator?.name ??
+          execution.operator?.username ??
+          null,
+        createdAt: execution.createdAt,
+      },
+
+      batch: {
+        id: batch.id,
+        batchNumber: batch.batchNumber,
+        status: batch.status,
+        startedAt: batch.startedAt,
+        completedAt: batch.completedAt,
+        masterBatchQr: batch.masterBatch?.qrId ?? null,
+        masterBatchCreatedAt: batch.masterBatch?.createdAt ?? null,
+        finalBatchQr: batch.finalBatch?.qrId ?? null,
+        finalBatchCreatedAt: batch.finalBatch?.createdAt ?? null,
+        mixingCompletedAt:
+          batch.finalBatch?.mixingCompletedAt ?? null,
+      },
+
+      ingredient: {
+        id: ingredient.id,
+        ingredientCode: ingredient.ingredientCode,
+        ingredientName: ingredient.ingredientName,
+        ingredientType: ingredient.ingredientType,
+        materialName: ingredient.materialName,
+        qrId: ingredient.qrId,
+        stepSequence: ingredient.stepSequence,
+        stepType: ingredient.stepType,
+        batchType: ingredient.batchType,
+        expectedQuantity: ingredient.expectedQuantity,
+        actualQuantity: ingredient.actualQuantity,
+        tolerance: ingredient.tolerance,
+        unit: ingredient.unit,
+        status: ingredient.status,
+        kneaderScanned: ingredient.kneaderScanned,
+        mixingScanned: ingredient.mixingScanned,
+        weighedAt: ingredient.weighedAt,
+        completedAt: ingredient.completedAt,
+      },
+
+      bin,
+
+      inward: {
+        materialName: ingredient.materialName,
+        requiredQuantity,
+        allocatedQuantity,
+        unallocatedQuantity: zeroDecimal(Math.max(0, remaining)),
+        unit: ingredient.unit,
+        grnCount: new Set(
+          grns.map((lot) => lot.grnNumber ?? `inward-${lot.inwardId}`)
+        ).size,
+        grns,
+      },
+    };
+  }
+
   async getTracking(id: number) {
     const execution = await this.prisma.execution.findUnique({
       where: {

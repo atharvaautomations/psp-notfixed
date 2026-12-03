@@ -71,6 +71,19 @@ export class ExecutionController {
     return this.executionService.getTracking(id);
   }
 
+  @Get(':id/ingredients/:ingredientId/traceability')
+  @Roles(
+    UserRole.RUBBER_TECHNOLOGIST,
+    UserRole.OPERATOR,
+    UserRole.QUALITY_CONTROL,
+  )
+  getIngredientTraceability(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('ingredientId', ParseIntPipe) ingredientId: number
+  ) {
+    return this.executionService.getIngredientTraceability(id, ingredientId);
+  }
+
   @Get(':id/detail')
   @Roles(
     UserRole.RUBBER_TECHNOLOGIST,
