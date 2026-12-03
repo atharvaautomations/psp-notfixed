@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 
@@ -52,6 +52,11 @@ export default function ReportsPage() {
   const [generateOpen, setGenerateOpen] = useState(false);
   const [selectedReportId, setSelectedReportId] = useState<number | null>(null);
 
+  // Pagination state
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const pageSizeOptions = [10, 25, 50];
+
   const filteredData = useMemo(() => {
     let result = [...reports];
 
@@ -79,6 +84,17 @@ export default function ReportsPage() {
 
     return result;
   }, [reports, filters]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [filters.search, filters.status, filters.sort, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredData.length / pageSize));
+
+  const paginatedData = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredData.slice(start, start + pageSize);
+  }, [filteredData, page, pageSize]);
 
   const statusCounts = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -163,7 +179,7 @@ export default function ReportsPage() {
         <div className="overflow-x-auto">
           <DataTableShell<ReportItem>
             loading={isLoading}
-            data={filteredData}
+            data={paginatedData}
             onRowClick={(r) => setSelectedReportId(r.id)}
             columns={[
               {
@@ -237,6 +253,65 @@ export default function ReportsPage() {
               },
             ]}
           />
+        </div>
+
+        {/* Pagination Controls */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-200 p-6">
+          <div className="text-sm text-gray-600">
+            Showing{' '}
+            <span className="font-medium">
+              {filteredData.length === 0 ? 0 : (page - 1) * pageSize + 1}
+            </span>{' '}
+            to{' '}
+            <span className="font-medium">
+              {Math.min(page * pageSize, filteredData.length)}
+            </span>{' '}
+            of <span className="font-medium">{filteredData.length}</span> reports
+          </div>
+
+          <div className="flex items-center gap-2">
+            <label className="text-sm text-gray-600">Per page:</label>
+            <select
+              className="border border-gray-300 rounded px-3 py-2 text-sm bg-white"
+              value={pageSize}
+              onChange={(e) => setPageSize(Number(e.target.value))}
+            >
+              {pageSizeOptions.map((size) => (
+                <option key={size} value={size}>
+                  {size}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={page === 1}
+              onClick={() => setPage(page - 1)}
+            >
+              Previous
+            </Button>
+            {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
+              <Button
+                key={p}
+                variant={page === p ? 'default' : 'outline'}
+                size="sm"
+                onClick={() => setPage(p)}
+              >
+                {p}
+              </Button>
+            ))}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={page === totalPages || totalPages === 0}
+              onClick={() => setPage(page + 1)}
+            >
+              Next
+            </Button>
+          </div>
         </div>
       </Card>
 

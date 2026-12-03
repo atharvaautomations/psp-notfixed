@@ -106,11 +106,6 @@ export class ReportsService {
     const latestResult = latestInspection
       ? latestInspection.overallResult ?? latestInspection.status
       : null;
-    if (!latestInspection || latestResult !== 'PASS') {
-      throw new BadRequestException(
-        'QC is not passed for this batch. Only QC Labels whose batch disposition completed successfully (QC PASS) can be exported.'
-      );
-    }
 
     const executionBatch = finalBatch.executionBatch;
     const execution = executionBatch?.execution;
@@ -295,30 +290,60 @@ export class ReportsService {
     });
 
     // 6. QC parameter results (per inspection)
-    const parameterRows = finalBatch.qcInspections.flatMap((inspection) =>
-      inspection.parameters.map((parameter) => ({
-        attempt: inspection.attemptNumber,
-        parameter:
-          parameter.specificationText ??
-          parameter.batchSpecificationParameter?.name ??
-          '-',
-        unit: parameter.unit ?? parameter.batchSpecificationParameter?.unit ?? '-',
-        target:
-          parameter.targetValue ??
-          parameter.batchSpecificationParameter?.targetValue ??
-          '-',
-        actual: parameter.actualValue ?? '-',
-        result: parameter.result ?? '-',
-        observations: parameter.observations ?? '-',
-      }))
-    );
+    const parameterRows = finalBatch.qcInspections
+      .slice()
+      .sort((a, b) => a.attemptNumber - b.attemptNumber)
+      .flatMap((inspection) =>
+        inspection.parameters.map((parameter) => {
+          const target =
+            parameter.targetValue ??
+            parameter.batchSpecificationParameter?.targetValue ??
+            null;
+          const actual = parameter.actualValue ?? null;
+          const result = parameter.result ?? '-';
+          const tolerance =
+            parameter.batchSpecificationParameter?.tolerance;
+          const hasData =
+            target !== null ||
+            actual !== null ||
+            result !== '-' ||
+            tolerance !== null &&
+            tolerance !== undefined ||
+            (parameter.observations &&
+              parameter.observations.trim() !== '');
+          return {
+            attempt: inspection.attemptNumber,
+            parameter:
+              parameter.batchSpecificationParameter?.name ||
+              parameter.specificationText ||
+              '-',
+            unit:
+              parameter.unit ??
+              parameter.batchSpecificationParameter?.unit ??
+              '-',
+            target: target !== null ? Number(target).toFixed(2) : '-',
+            tolerance:
+              tolerance !== null && tolerance !== undefined
+                ? Number(tolerance).toFixed(2)
+                : '-',
+            actual: actual ? String(actual) : '-',
+            result,
+            observations: parameter.observations ?? '-',
+            _hasData: hasData,
+          };
+        })
+      )
+      .filter((row) => row._hasData)
+      .map(({ _hasData, ...row })=> row);
     tables.push({
       title: '6. QC Parameter Results',
+      note: `${finalBatch.qcInspections.length} completed inspection attempt(s)`,
       columns: [
         { header: 'Attempt', key: 'attempt', width: 0.7, align: 'center' },
         { header: 'Parameter', key: 'parameter', width: 1.6 },
         { header: 'Unit', key: 'unit', width: 0.6, align: 'center' },
         { header: 'Target', key: 'target', width: 0.9, align: 'right' },
+        { header: 'Tolerance', key: 'tolerance', width: 0.9, align: 'right' },
         { header: 'Actual', key: 'actual', width: 0.9, align: 'right' },
         { header: 'Result', key: 'result', width: 0.8 },
         { header: 'Observations', key: 'observations', width: 1.8 },
