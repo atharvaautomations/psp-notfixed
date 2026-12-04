@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  NotFoundException,
   Param,
   ParseIntPipe,
   Post,
@@ -43,6 +44,30 @@ export class ReportsController {
   @Get('executions')
   async completedExecutions() {
     return this.reportsService.getCompletedExecutions();
+  }
+
+  @Get(':id/download')
+  async download(
+    @Param('id', ParseIntPipe) id: number,
+    @Res({ passthrough: true }) res: Response
+  ) {
+    const report = await this.reportsService.findOneFull(id);
+    if (!report) {
+      throw new NotFoundException('Report not found.');
+    }
+
+    const payload = report.payload as any;
+    const buffer = await this.exportService.render(payload, 'pdf');
+    const filename = this.exportService.buildFilename(
+      report.fileName || report.title,
+      'pdf'
+    );
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Length', String(buffer.length));
+
+    res.send(buffer);
   }
 
   @Get(':id')
@@ -110,6 +135,17 @@ export class ReportsController {
     return this.reportsService.getExecutionBatches(executionCode);
   }
 
+  @Get('execution/batch')
+  async executionBatchDetails(
+    @Query('executionCode') executionCode: string,
+    @Query('batchNumber') batchNumber: string
+  ) {
+    return this.reportsService.getBatchReportDetails(
+      executionCode,
+      Number(batchNumber)
+    );
+  }
+
   @Post('execution-traceability')
   async executionTraceability(
     @Body()
@@ -118,13 +154,21 @@ export class ReportsController {
       generatedBy?: string;
       reportScope: 'all' | 'batch';
       batchNumber?: number;
+      batchParameters?: Array<{
+        table?: string;
+        parameter?: string;
+        setValue?: string;
+        actualValue?: string;
+        status?: string;
+      }>;
     },
     @Res({ passthrough: true }) res: Response
   ) {
     const report = await this.reportsService.buildExecutionTraceabilityReport(
       body.executionCode,
       body.reportScope,
-      body.batchNumber
+      body.batchNumber,
+      body.batchParameters
     );
     const buffer = await this.exportService.render(report, 'pdf');
     const filename = this.exportService.buildFilename(
@@ -139,7 +183,8 @@ export class ReportsController {
     try {
       await this.reportsService.create({
         title: report.title,
-        reportType: 'Execution Report',
+        reportType:
+          body.reportScope === 'batch' ? 'Batch Report' : 'Execution Report',
         generatedBy: body.generatedBy || 'QC User',
         format: 'pdf',
         fileName: report.fileName,

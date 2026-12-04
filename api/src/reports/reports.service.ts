@@ -19,6 +19,90 @@ function extractExecutionCode(qrId: string): string {
   return qrId;
 }
 
+type BatchIngredientLike = {
+  batchType: string;
+  expectedQuantity: number;
+  actualQuantity: number | null;
+  unit: string;
+  timerSeconds?: number | null;
+  stepSequence?: number | null;
+  materialName: string;
+  ingredientName: string;
+};
+
+export interface BatchReportParameterInput {
+  /** Which parameter table the row belongs to. */
+  table?: 'MASTER' | 'FINAL' | string | null;
+  parameter?: string | null;
+  setValue?: string | null;
+  actualValue?: string | null;
+  status?: string | null;
+}
+
+const toNumber = (value: unknown): number => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
+const round3 = (value: number): number => Math.round(value * 1000) / 1000;
+
+/**
+ * The weighing terminal stores some actual quantities in grams while the
+ * ingredient unit is KG. Normalise those values before they are reported.
+ */
+const normaliseQuantity = (
+  quantity: unknown,
+  unit: string | null | undefined,
+  expected: unknown
+): number => {
+  const qty = toNumber(quantity);
+  const expectedQty = toNumber(expected);
+  if (
+    unit &&
+    String(unit).toUpperCase() === 'KG' &&
+    expectedQty > 0 &&
+    qty >= expectedQty * 100
+  ) {
+    return round3(qty / 1000);
+  }
+  return round3(qty);
+};
+
+const sumBatchWeight = (ingredients: BatchIngredientLike[], batchType: string) => {
+  const rows = ingredients.filter((row) => row.batchType === batchType);
+  if (rows.length === 0) {
+    return { weight: null as number | null, unit: 'KG' };
+  }
+
+  let total = 0;
+  let unit = 'KG';
+  for (const row of rows) {
+    total += normaliseQuantity(
+      row.actualQuantity ?? row.expectedQuantity,
+      row.unit,
+      row.expectedQuantity
+    );
+    if (row.unit) unit = row.unit;
+  }
+
+  return { weight: round3(total), unit };
+};
+
+const sumMixingSeconds = (ingredients: BatchIngredientLike[], batchType: string) => {
+  const steps = new Set<number>();
+  let total = 0;
+
+  for (const row of ingredients) {
+    if (row.batchType !== batchType) continue;
+    const step = row.stepSequence ?? 0;
+    if (steps.has(step)) continue;
+    steps.add(step);
+    total += toNumber(row.timerSeconds);
+  }
+
+  return steps.size === 0 ? null : total;
+};
+
 export interface CreateGeneratedReportInput {
   title: string;
   reportType: string;
@@ -73,6 +157,10 @@ export class ReportsService {
   }
 
   findOne(id: number) {
+    return this.prisma.generatedReport.findUnique({ where: { id } });
+  }
+
+  findOneFull(id: number) {
     return this.prisma.generatedReport.findUnique({ where: { id } });
   }
 
@@ -505,6 +593,8 @@ export class ReportsService {
             status: true,
             startedAt: true,
             completedAt: true,
+            masterBatch: { select: { id: true } },
+            finalBatch: { select: { id: true } },
           },
         },
       },
@@ -535,14 +625,207 @@ export class ReportsService {
         status: b.status,
         startedAt: b.startedAt,
         completedAt: b.completedAt,
+        hasMasterBatch: Boolean(b.masterBatch),
+        hasFinalBatch: Boolean(b.finalBatch),
       })),
     };
+  }
+
+  /**
+   * Values needed to prefill the Batch Report parameter tables for a single
+   * batch of a completed execution.
+   */
+  async getBatchReportDetails(executionCode: string, batchNumber: number) {
+    const code = extractExecutionCode(executionCode);
+    const execution = await this.prisma.execution.findUnique({
+      where: { executionCode: code },
+      select: {
+        executionCode: true,
+        status: true,
+        batches: {
+          where: { batchNumber },
+          select: {
+            batchNumber: true,
+            status: true,
+            masterBatch: { select: { qrId: true, status: true } },
+            finalBatch: { select: { qrId: true, status: true } },
+            ingredients: {
+              orderBy: { stepSequence: 'asc' },
+              select: {
+                batchType: true,
+                expectedQuantity: true,
+                actualQuantity: true,
+                unit: true,
+                timerSeconds: true,
+                stepSequence: true,
+                materialName: true,
+                ingredientName: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!execution) {
+      throw new NotFoundException(
+        `Execution not found for label "${executionCode}".`
+      );
+    }
+
+    if (execution.status !== 'COMPLETED') {
+      throw new BadRequestException(
+        `Execution "${executionCode}" is not completed (status: ${execution.status}). Only completed executions can be reported.`
+      );
+    }
+
+    const batch = execution.batches[0];
+    if (!batch) {
+      throw new NotFoundException(
+        `Batch ${batchNumber} not found in execution "${executionCode}".`
+      );
+    }
+
+    const ingredients = batch.ingredients as BatchIngredientLike[];
+    const hasMasterBatch = Boolean(batch.masterBatch);
+    const hasFinalBatch = Boolean(batch.finalBatch);
+
+    const masterWeight = sumBatchWeight(ingredients, 'MASTER_BATCH');
+    const finalWeight = sumBatchWeight(ingredients, 'FINAL_BATCH');
+
+    return {
+      executionCode: execution.executionCode,
+      batchNumber: batch.batchNumber,
+      status: batch.status,
+      hasMasterBatch,
+      hasFinalBatch,
+      masterBatch: hasMasterBatch
+        ? {
+            qrId: batch.masterBatch?.qrId ?? null,
+            batchWeight: masterWeight.weight,
+            unit: masterWeight.unit,
+            mixingTimeSeconds: sumMixingSeconds(ingredients, 'MASTER_BATCH'),
+          }
+        : null,
+      finalBatch: hasFinalBatch
+        ? {
+            finalBatchNo: batch.finalBatch?.qrId ?? null,
+            batchWeight: finalWeight.weight,
+            unit: finalWeight.unit,
+            mixingTimeSeconds: sumMixingSeconds(ingredients, 'FINAL_BATCH'),
+          }
+        : null,
+    };
+  }
+
+  /**
+   * Inward GR numbers behind the ingredients of the given batches. The database
+   * does not link an execution ingredient to a GRN directly, so the split is
+   * derived with FIFO allocation over the inward lots of the same material
+   * (earliest expiry first).
+   */
+  private async buildGrnUsageRows(
+    batches: Array<{ batchNumber: number; ingredients: BatchIngredientLike[] }>
+  ) {
+    const materials = new Set<string>();
+    for (const batch of batches) {
+      for (const ingredient of batch.ingredients) {
+        if (ingredient.materialName) materials.add(ingredient.materialName);
+      }
+    }
+
+    if (materials.size === 0) return [];
+
+    const lots = await this.prisma.inwardEntry.findMany({
+      where: { materialName: { in: [...materials] } },
+      orderBy: [{ expDate: 'asc' }, { createdAt: 'asc' }],
+      select: {
+        id: true,
+        materialName: true,
+        supplierName: true,
+        batchNumber: true,
+        grnNumber: true,
+        grnDate: true,
+        quantity: true,
+        unit: true,
+      },
+    });
+
+    const rows: Array<Record<string, unknown>> = [];
+
+    for (const batch of batches) {
+      const needs = new Map<
+        string,
+        { quantity: number; unit: string; names: Set<string> }
+      >();
+
+      for (const ingredient of batch.ingredients) {
+        if (!ingredient.materialName) continue;
+        const quantity = normaliseQuantity(
+          ingredient.actualQuantity ?? ingredient.expectedQuantity,
+          ingredient.unit,
+          ingredient.expectedQuantity
+        );
+        const existing = needs.get(ingredient.materialName) ?? {
+          quantity: 0,
+          unit: ingredient.unit,
+          names: new Set<string>(),
+        };
+        existing.quantity = round3(existing.quantity + quantity);
+        existing.names.add(ingredient.ingredientName);
+        needs.set(ingredient.materialName, existing);
+      }
+
+      for (const [material, need] of needs) {
+        let remaining = need.quantity;
+        const materialLots = lots.filter((lot) => lot.materialName === material);
+
+        for (const lot of materialLots) {
+          if (remaining <= 0) break;
+          const lotQuantity = toNumber(lot.quantity);
+          if (lotQuantity <= 0) continue;
+          const allocated = Math.min(lotQuantity, remaining);
+          remaining = round3(remaining - allocated);
+
+          rows.push({
+            batchNumber: batch.batchNumber,
+            ingredient: [...need.names].join(', '),
+            material,
+            grnNumber: lot.grnNumber ?? `Inward #${lot.id}`,
+            grnDate: lot.grnDate
+              ? new Date(lot.grnDate).toISOString().slice(0, 10)
+              : '-',
+            inwardBatch: lot.batchNumber ?? '-',
+            supplier: lot.supplierName ?? '-',
+            quantity: round3(allocated),
+            unit: lot.unit ?? need.unit,
+          });
+        }
+
+        if (remaining > 0) {
+          rows.push({
+            batchNumber: batch.batchNumber,
+            ingredient: [...need.names].join(', '),
+            material,
+            grnNumber: 'Unmatched',
+            grnDate: '-',
+            inwardBatch: '-',
+            supplier: '-',
+            quantity: round3(remaining),
+            unit: need.unit,
+          });
+        }
+      }
+    }
+
+    return rows;
   }
 
   async buildExecutionTraceabilityReport(
     executionCode: string,
     scope: 'all' | 'batch',
-    batchNumber?: number
+    batchNumber?: number,
+    batchParameters?: BatchReportParameterInput[]
   ): Promise<ReportPayload> {
     const code = extractExecutionCode(executionCode);
     const execution = await this.prisma.execution.findUnique({
@@ -902,9 +1185,90 @@ export class ReportsService {
       }
     }
 
+    // Batch report: GR numbers behind the batch plus the parameter tables the
+    // user filled in on the Generate Report form.
+    if (scope === 'batch' && batches.length > 0) {
+      const batch = batches[0];
+
+      const grnRows = await this.buildGrnUsageRows([
+        {
+          batchNumber: batch.batchNumber,
+          ingredients: batch.ingredients as unknown as BatchIngredientLike[],
+        },
+      ]);
+
+      if (grnRows.length > 0) {
+        tables.push({
+          title: `${tables.length + 1}. Batch ${batch.batchNumber} - Inward GR Numbers Used`,
+          note: 'GR quantities are derived from inward lots using FIFO (earliest expiry first) allocation.',
+          columns: [
+            { header: 'GR No.', key: 'grnNumber', width: 1.2 },
+            { header: 'GR Date', key: 'grnDate', width: 0.9 },
+            { header: 'Inward Batch', key: 'inwardBatch', width: 1 },
+            { header: 'Supplier', key: 'supplier', width: 1.3 },
+            { header: 'Material', key: 'material', width: 1.3 },
+            { header: 'Ingredient(s)', key: 'ingredient', width: 1.4 },
+            { header: 'Qty Used', key: 'quantity', width: 0.8, align: 'right' },
+            { header: 'Unit', key: 'unit', width: 0.6, align: 'center' },
+          ],
+          rows: grnRows,
+        });
+      }
+
+      const parameterRows = (batchParameters ?? []).filter(
+        (row) =>
+          row &&
+          typeof row.parameter === 'string' &&
+          row.parameter.trim() !== ''
+      );
+
+      const pushParameterTable = (table: 'MASTER' | 'FINAL', label: string) => {
+        const rows = parameterRows
+          .filter(
+            (row) => String(row.table ?? '').toUpperCase() === table
+          )
+          .map((row) => ({
+            parameter: (row.parameter ?? '').trim(),
+            setValue: row.setValue && row.setValue.trim() ? row.setValue : '-',
+            actualValue:
+              row.actualValue && row.actualValue.trim() ? row.actualValue : '-',
+            status:
+              row.status && row.status.trim()
+                ? row.status.toUpperCase()
+                : '-',
+          }));
+
+        if (rows.length === 0) return;
+
+        tables.push({
+          title: `${tables.length + 1}. Batch ${batch.batchNumber} - ${label}`,
+          columns: [
+            { header: 'Parameter', key: 'parameter', width: 1.6 },
+            { header: 'Set Value', key: 'setValue', width: 1.2 },
+            { header: 'Actual Value', key: 'actualValue', width: 1.2 },
+            { header: 'Status', key: 'status', width: 0.8 },
+          ],
+          rows,
+        });
+      };
+
+      pushParameterTable('MASTER', 'Master Batch Parameters');
+      pushParameterTable('FINAL', 'Final Batch Parameters');
+    }
+
+    // Keep every section numbered in the order it appears, so the batch report
+    // never jumps (e.g. 3. Ingredients followed by 7. Inward GR Numbers).
+    const numberedTables = tables.map((table, index) => ({
+      ...table,
+      title: `${index + 1}. ${table.title.replace(/^\d+\.\s*/, '')}`,
+    }));
+
     return {
-      title: 'Execution Traceability Report',
-      subtitle: `End-to-end execution report - ${execution.executionCode ?? executionCode}`,
+      title: scope === 'batch' ? 'Batch Report' : 'Execution Traceability Report',
+      subtitle:
+        scope === 'batch'
+          ? `Batch ${batchNumber} report - ${execution.executionCode ?? executionCode}`
+          : `End-to-end execution report - ${execution.executionCode ?? executionCode}`,
       fileName: `execution-traceability-${(
         execution.executionCode ?? executionCode
       ).replace(/[^a-zA-Z0-9]+/g, '-')}`,
@@ -919,7 +1283,7 @@ export class ReportsService {
         { label: 'Batches in Report', value: batches.length },
         { label: 'Status', value: execution.status ?? '-' },
       ],
-      tables,
+      tables: numberedTables,
     };
   }
 }

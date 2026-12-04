@@ -9,14 +9,13 @@ import {
   Header,
   PageContainer,
   Card,
-  StatsGrid,
 } from '@/components/global';
 import { Button } from '@/components/ui/button';
-import { KpiCard } from '@/components/ui/kpi-card';
+import { Input } from '@/components/ui/input';
+import { toast } from '@/components/ui/use-toast';
 import { DataTableShell } from '@/components/ui/datatable-shell';
 import FilterBar from '@/components/ui/filter-bar';
 import { GenerateReportDialog } from './components/GenerateReportDialog';
-import { ReportDetailsDialog } from './components/ReportDetailsDialog';
 
 type ReportItem = {
   id: number;
@@ -25,14 +24,23 @@ type ReportItem = {
   generatedBy: string;
   createdAt: string;
   status: string;
-  fileUrl?: string | null;
 };
 
 type ReportFilters = {
   search?: string;
   status?: string;
   sort?: 'asc' | 'desc';
+  fromDate?: string;
+  toDate?: string;
 };
+
+const EXPIRY_DAYS = 4;
+
+function isReportExpired(createdAt: string): boolean {
+  const created = new Date(createdAt).getTime();
+  const expiry = created + EXPIRY_DAYS * 24 * 60 * 60 * 1000;
+  return Date.now() > expiry;
+}
 
 export default function ReportsPage() {
   const { data: reports = [], isLoading } = useQuery<ReportItem[]>({
@@ -47,10 +55,11 @@ export default function ReportsPage() {
     search: '',
     status: 'All',
     sort: 'desc',
+    fromDate: '',
+    toDate: '',
   });
 
   const [generateOpen, setGenerateOpen] = useState(false);
-  const [selectedReportId, setSelectedReportId] = useState<number | null>(null);
 
   // Pagination state
   const [page, setPage] = useState(1);
@@ -74,6 +83,26 @@ export default function ReportsPage() {
       result = result.filter((item) => item.status === filters.status);
     }
 
+    if (filters.fromDate) {
+      const from = new Date(filters.fromDate);
+      from.setHours(0, 0, 0, 0);
+      result = result.filter((item) => {
+        const created = new Date(item.createdAt);
+        created.setHours(0, 0, 0, 0);
+        return created >= from;
+      });
+    }
+
+    if (filters.toDate) {
+      const to = new Date(filters.toDate);
+      to.setHours(23, 59, 59, 999);
+      result = result.filter((item) => {
+        const created = new Date(item.createdAt);
+        created.setHours(23, 59, 59, 999);
+        return created <= to;
+      });
+    }
+
     if (filters.sort) {
       result.sort((a, b) => {
         const ta = new Date(a.createdAt).getTime();
@@ -87,7 +116,7 @@ export default function ReportsPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [filters.search, filters.status, filters.sort, pageSize]);
+  }, [filters.search, filters.status, filters.sort, filters.fromDate, filters.toDate, pageSize]);
 
   const totalPages = Math.max(1, Math.ceil(filteredData.length / pageSize));
 
@@ -96,14 +125,6 @@ export default function ReportsPage() {
     return filteredData.slice(start, start + pageSize);
   }, [filteredData, page, pageSize]);
 
-  const statusCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    reports.forEach((r) => {
-      counts[r.status] = (counts[r.status] || 0) + 1;
-    });
-    return counts;
-  }, [reports]);
-
   return (
     <PageContainer>
       <Header
@@ -111,37 +132,6 @@ export default function ReportsPage() {
         description="Production and inventory reports"
         icon="📊"
       />
-
-      <StatsGrid columns={4}>
-        <KpiCard
-          title="Total Reports"
-          value={reports.length}
-          gradient="blue"
-          icon="📊"
-          trend={{ value: 0, positive: true }}
-        />
-        <KpiCard
-          title="Generated"
-          value={statusCounts['GENERATED'] || 0}
-          gradient="green"
-          icon="✓"
-          trend={{ value: 0, positive: true }}
-        />
-        <KpiCard
-          title="Pending"
-          value={statusCounts['PENDING'] || 0}
-          gradient="blue"
-          icon="⏳"
-          trend={{ value: 0, positive: true }}
-        />
-        <KpiCard
-          title="Failed"
-          value={statusCounts['FAILED'] || 0}
-          gradient="red"
-          icon="✕"
-          trend={{ value: 0, positive: true }}
-        />
-      </StatsGrid>
 
       <div className="mt-8 flex justify-between items-center">
         <div>
@@ -176,11 +166,39 @@ export default function ReportsPage() {
           />
         </div>
 
+        <div className="flex flex-wrap gap-3 items-end bg-gray-50 p-3 rounded-lg border border-gray-200 mb-4">
+          <div className="flex flex-col gap-1">
+            <label className="text-xs font-medium text-gray-600">
+              From Date
+            </label>
+            <Input
+              type="date"
+              value={filters.fromDate ?? ''}
+              onChange={(e) =>
+                setFilters((prev) => ({ ...prev, fromDate: e.target.value }))
+              }
+              className="w-40 border-gray-300 text-sm"
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label className="text-xs font-medium text-gray-600">
+              To Date
+            </label>
+            <Input
+              type="date"
+              value={filters.toDate ?? ''}
+              onChange={(e) =>
+                setFilters((prev) => ({ ...prev, toDate: e.target.value }))
+              }
+              className="w-40 border-gray-300 text-sm"
+            />
+          </div>
+        </div>
+
         <div className="overflow-x-auto">
           <DataTableShell<ReportItem>
             loading={isLoading}
             data={paginatedData}
-            onRowClick={(r) => setSelectedReportId(r.id)}
             columns={[
               {
                 key: 'title',
@@ -215,41 +233,78 @@ export default function ReportsPage() {
               {
                 key: 'status',
                 header: 'Status',
-                render: (r) => (
-                  <span
-                    className={`px-2 py-1 text-xs rounded-full font-medium ${
-                      r.status === 'GENERATED'
-                        ? 'bg-green-100 text-green-700'
-                        : r.status === 'PENDING'
+                render: (r) => {
+                  const expired = isReportExpired(r.createdAt);
+                  return (
+                    <span
+                      className={`px-2 py-1 text-xs rounded-full font-medium ${
+                        expired
+                          ? 'bg-gray-100 text-gray-700'
+                          : r.status === 'GENERATED'
+                          ? 'bg-green-100 text-green-700'
+                          : r.status === 'PENDING'
                           ? 'bg-yellow-100 text-yellow-700'
                           : 'bg-red-100 text-red-700'
-                    }`}
-                  >
-                    {r.status}
-                  </span>
-                ),
+                      }`}
+                    >
+                      {expired ? 'Expired' : r.status}
+                    </span>
+                  );
+                },
               },
               {
                 key: 'actions',
                 header: 'Actions',
-                render: (r) => (
-                  <div className="flex gap-2">
-                    {r.fileUrl ? (
-                      <a
-                        href={r.fileUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-sm text-blue-600 hover:underline"
+                render: (r) => {
+                  const expired = isReportExpired(r.createdAt);
+                  const handleDownload = async () => {
+                    if (expired) return;
+                    try {
+                      const res = await api.get(`/reports/${r.id}/download`, {
+                        responseType: 'blob',
+                      });
+                      const blob = new Blob([res.data as BlobPart], {
+                        type: 'application/pdf',
+                      });
+                      const url = URL.createObjectURL(blob);
+                      const link = document.createElement('a');
+                      link.href = url;
+                      link.download = `report-${r.id}-${new Date()
+                        .toISOString()
+                        .slice(0, 10)}.pdf`;
+                      document.body.appendChild(link);
+                      link.click();
+                      link.remove();
+                      URL.revokeObjectURL(url);
+                    } catch (error: any) {
+                      toast({
+                        title: 'Download failed',
+                        description:
+                          error?.response?.data?.message ??
+                          error?.message ??
+                          'Please try again.',
+                        variant: 'destructive',
+                      });
+                    }
+                  };
+                  return (
+                    <div className="flex gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={expired}
+                        onClick={handleDownload}
+                        className={`text-sm flex items-center gap-1.5 ${
+                          expired
+                            ? 'text-gray-400 border-gray-300 bg-gray-50 cursor-not-allowed hover:bg-gray-50'
+                            : 'text-blue-600 border-blue-600 hover:bg-blue-50'
+                        }`}
                       >
                         Download
-                      </a>
-                    ) : (
-                      <Button variant="outline" size="sm" disabled>
-                        N/A
                       </Button>
-                    )}
-                  </div>
-                ),
+                    </div>
+                  );
+                },
               },
             ]}
           />
@@ -323,12 +378,6 @@ export default function ReportsPage() {
       )}
 
       <GenerateReportDialog open={generateOpen} onOpenChange={setGenerateOpen} />
-      <ReportDetailsDialog
-        reportId={selectedReportId}
-        onOpenChange={(open) => {
-          if (!open) setSelectedReportId(null);
-        }}
-      />
     </PageContainer>
   );
 }
