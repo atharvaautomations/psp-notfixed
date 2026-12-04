@@ -79,8 +79,11 @@ export default function ReportsPage() {
       );
     }
 
-    if (filters.status !== 'All') {
-      result = result.filter((item) => item.status === filters.status);
+    if (filters.status && filters.status !== 'All') {
+      const wantExpired = filters.status === 'Expired';
+      result = result.filter(
+        (item) => isReportExpired(item.createdAt) === wantExpired
+      );
     }
 
     if (filters.fromDate) {
@@ -154,6 +157,7 @@ export default function ReportsPage() {
       <Card noPadding>
         <div className="p-6 border-b border-gray-200">
           <FilterBar
+            statusOptions={['All', 'Generated', 'Expired']}
             filters={filters as Record<string, string>}
             setFilters={(updater) => {
               const updated = updater(filters);

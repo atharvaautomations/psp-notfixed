@@ -284,29 +284,6 @@ export function IngredientTraceabilityDialog({
                         <Field label="Mfg Date" value={formatDate(grn.mfgDate)} />
                         <Field label="Exp Date" value={formatDate(grn.expDate)} />
                       </div>
-
-                      {grn.bags.length > 0 && (
-                        <div className="mt-3">
-                          <p className="text-xs text-gray-500">
-                            Bag QR codes ({grn.bags.length})
-                          </p>
-                          <div className="mt-1 flex flex-wrap gap-1.5">
-                            {grn.bags.map((bag) => (
-                              <span
-                                key={bag.qrId}
-                                title={`${bag.state}${
-                                  bag.consumedAt
-                                    ? ` · consumed ${formatDateTime(bag.consumedAt)}`
-                                    : ''
-                                }`}
-                                className="rounded border bg-gray-50 px-2 py-0.5 font-mono text-[11px] text-gray-700"
-                              >
-                                {bag.qrId}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      )}
                     </div>
                   ))}
                 </div>

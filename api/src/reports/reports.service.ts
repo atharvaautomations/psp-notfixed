@@ -24,6 +24,9 @@ type BatchIngredientLike = {
   expectedQuantity: number;
   actualQuantity: number | null;
   unit: string;
+  baseExpectedQuantity?: number | null;
+  baseActualQuantity?: number | null;
+  baseUnit?: string | null;
   timerSeconds?: number | null;
   stepSequence?: number | null;
   materialName: string;
@@ -45,6 +48,12 @@ const toNumber = (value: unknown): number => {
 };
 
 const round3 = (value: number): number => Math.round(value * 1000) / 1000;
+
+const formatDateOnly = (value: unknown): string => {
+  if (!value) return '-';
+  const date = new Date(value as string);
+  return isNaN(date.getTime()) ? '-' : date.toISOString().slice(0, 10);
+};
 
 /**
  * The weighing terminal stores some actual quantities in grams while the
@@ -68,6 +77,43 @@ const normaliseQuantity = (
   return round3(qty);
 };
 
+/**
+ * The weighing terminal can store an actual quantity in grams while the
+ * ingredient is defined in KG. The base* columns keep the value in the
+ * ingredient's own unit, so they are authoritative; the legacy fields are only
+ * a fallback for rows written before those columns existed.
+ */
+const resolveIngredientQuantity = (ingredient: BatchIngredientLike) => {
+  const hasBase =
+    ingredient.baseExpectedQuantity !== null &&
+    ingredient.baseExpectedQuantity !== undefined;
+
+  if (hasBase) {
+    const actualBase = ingredient.baseActualQuantity;
+    return {
+      expected: round3(toNumber(ingredient.baseExpectedQuantity)),
+      actual:
+        actualBase === null || actualBase === undefined
+          ? null
+          : round3(toNumber(actualBase)),
+      unit: ingredient.baseUnit ?? ingredient.unit,
+    };
+  }
+
+  return {
+    expected: round3(toNumber(ingredient.expectedQuantity)),
+    actual:
+      ingredient.actualQuantity === null || ingredient.actualQuantity === undefined
+        ? null
+        : normaliseQuantity(
+            ingredient.actualQuantity,
+            ingredient.unit,
+            ingredient.expectedQuantity
+          ),
+    unit: ingredient.unit,
+  };
+};
+
 const sumBatchWeight = (ingredients: BatchIngredientLike[], batchType: string) => {
   const rows = ingredients.filter((row) => row.batchType === batchType);
   if (rows.length === 0) {
@@ -77,12 +123,9 @@ const sumBatchWeight = (ingredients: BatchIngredientLike[], batchType: string) =
   let total = 0;
   let unit = 'KG';
   for (const row of rows) {
-    total += normaliseQuantity(
-      row.actualQuantity ?? row.expectedQuantity,
-      row.unit,
-      row.expectedQuantity
-    );
-    if (row.unit) unit = row.unit;
+    const quantity = resolveIngredientQuantity(row);
+    total += quantity.actual ?? quantity.expected;
+    if (quantity.unit) unit = quantity.unit;
   }
 
   return { weight: round3(total), unit };
@@ -293,11 +336,14 @@ export class ReportsService {
         batchType: item.batchType,
         ingredientName: item.ingredientName,
         materialName: item.materialName,
-        expected: item.actualQuantity !== null && item.actualQuantity !== undefined
-          ? item.expectedQuantity
-          : item.expectedQuantity,
-        actual: item.actualQuantity ?? '-',
-        unit: item.unit,
+        expected: resolveIngredientQuantity(
+          item as unknown as BatchIngredientLike
+        ).expected,
+        actual:
+          resolveIngredientQuantity(item as unknown as BatchIngredientLike)
+            .actual ?? '-',
+        unit: resolveIngredientQuantity(item as unknown as BatchIngredientLike)
+          .unit,
         status: item.status,
         weighedAt: item.weighedAt ?? '-',
         completedAt: item.completedAt ?? '-',
@@ -656,6 +702,9 @@ export class ReportsService {
                 expectedQuantity: true,
                 actualQuantity: true,
                 unit: true,
+                baseExpectedQuantity: true,
+                baseActualQuantity: true,
+                baseUnit: true,
                 timerSeconds: true,
                 stepSequence: true,
                 materialName: true,
@@ -719,12 +768,13 @@ export class ReportsService {
   }
 
   /**
-   * Inward GR numbers behind the ingredients of the given batches. The database
-   * does not link an execution ingredient to a GRN directly, so the split is
-   * derived with FIFO allocation over the inward lots of the same material
-   * (earliest expiry first).
+   * Inward GR numbers behind each ingredient of the given batches, resolved the
+   * same way as the process-tracking ingredient popup: FIFO (earliest expiry
+   * first) allocation of the ingredient quantity over the inward lots of the
+   * same material. The database does not link an execution ingredient to a GRN
+   * directly, which is why one ingredient can map to several GR numbers.
    */
-  private async buildGrnUsageRows(
+  private async buildIngredientGrnRows(
     batches: Array<{ batchNumber: number; ingredients: BatchIngredientLike[] }>
   ) {
     const materials = new Set<string>();
@@ -746,39 +796,40 @@ export class ReportsService {
         batchNumber: true,
         grnNumber: true,
         grnDate: true,
+        mfgDate: true,
+        expDate: true,
         quantity: true,
         unit: true,
       },
     });
 
-    const rows: Array<Record<string, unknown>> = [];
+    const rows: Array<{
+      batchNumber: number;
+      step: number | string;
+      ingredient: string;
+      material: string;
+      grnNumber: string;
+      grnDate: string;
+      inwardBatch: string;
+      supplier: string;
+      mfgDate: string;
+      expDate: string;
+      quantity: number;
+      unit: string;
+    }> = [];
 
     for (const batch of batches) {
-      const needs = new Map<
-        string,
-        { quantity: number; unit: string; names: Set<string> }
-      >();
-
       for (const ingredient of batch.ingredients) {
         if (!ingredient.materialName) continue;
-        const quantity = normaliseQuantity(
-          ingredient.actualQuantity ?? ingredient.expectedQuantity,
-          ingredient.unit,
-          ingredient.expectedQuantity
-        );
-        const existing = needs.get(ingredient.materialName) ?? {
-          quantity: 0,
-          unit: ingredient.unit,
-          names: new Set<string>(),
-        };
-        existing.quantity = round3(existing.quantity + quantity);
-        existing.names.add(ingredient.ingredientName);
-        needs.set(ingredient.materialName, existing);
-      }
 
-      for (const [material, need] of needs) {
-        let remaining = need.quantity;
-        const materialLots = lots.filter((lot) => lot.materialName === material);
+        const ingredientQuantity = resolveIngredientQuantity(ingredient);
+        let remaining =
+          ingredientQuantity.actual ?? ingredientQuantity.expected;
+        if (remaining <= 0) continue;
+
+        const materialLots = lots.filter(
+          (lot) => lot.materialName === ingredient.materialName
+        );
 
         for (const lot of materialLots) {
           if (remaining <= 0) break;
@@ -789,30 +840,34 @@ export class ReportsService {
 
           rows.push({
             batchNumber: batch.batchNumber,
-            ingredient: [...need.names].join(', '),
-            material,
+            step: ingredient.stepSequence ?? '-',
+            ingredient: ingredient.ingredientName,
+            material: ingredient.materialName,
             grnNumber: lot.grnNumber ?? `Inward #${lot.id}`,
-            grnDate: lot.grnDate
-              ? new Date(lot.grnDate).toISOString().slice(0, 10)
-              : '-',
+            grnDate: formatDateOnly(lot.grnDate),
             inwardBatch: lot.batchNumber ?? '-',
             supplier: lot.supplierName ?? '-',
+            mfgDate: formatDateOnly(lot.mfgDate),
+            expDate: formatDateOnly(lot.expDate),
             quantity: round3(allocated),
-            unit: lot.unit ?? need.unit,
+            unit: lot.unit ?? ingredient.unit,
           });
         }
 
         if (remaining > 0) {
           rows.push({
             batchNumber: batch.batchNumber,
-            ingredient: [...need.names].join(', '),
-            material,
+            step: ingredient.stepSequence ?? '-',
+            ingredient: ingredient.ingredientName,
+            material: ingredient.materialName,
             grnNumber: 'Unmatched',
             grnDate: '-',
             inwardBatch: '-',
             supplier: '-',
+            mfgDate: '-',
+            expDate: '-',
             quantity: round3(remaining),
-            unit: need.unit,
+            unit: ingredient.unit,
           });
         }
       }
@@ -883,6 +938,23 @@ export class ReportsService {
 
     const tables: ReportTable[] = [];
 
+    // Inward GR numbers per ingredient, same FIFO split as the process-tracking
+    // ingredient popup. Used by the ingredients table and its GR detail table.
+    const ingredientGrnRows = await this.buildIngredientGrnRows(
+      batches.map((batch) => ({
+        batchNumber: batch.batchNumber,
+        ingredients: batch.ingredients as unknown as BatchIngredientLike[],
+      }))
+    );
+
+    const grnNumbersByIngredient = new Map<string, string[]>();
+    for (const row of ingredientGrnRows) {
+      const key = `${row.batchNumber}|${row.step}|${row.ingredient}`;
+      const list = grnNumbersByIngredient.get(key) ?? [];
+      if (!list.includes(row.grnNumber)) list.push(row.grnNumber);
+      grnNumbersByIngredient.set(key, list);
+    }
+
     // 1. Execution Overview
     tables.push({
       title: '1. Execution Overview',
@@ -950,20 +1022,31 @@ export class ReportsService {
     // Per-batch details
     for (const batch of batches) {
       // Ingredients & Weighing
-      const ingredientRows = batch.ingredients.map((item) => ({
+      const ingredientRows = batch.ingredients.map((item) => {
+        const quantity = resolveIngredientQuantity(
+          item as unknown as BatchIngredientLike
+        );
+        return {
         step: item.stepSequence,
         type: item.stepType,
         batchType: item.batchType,
         ingredient: item.ingredientName,
         material: item.materialName,
-        expected: item.expectedQuantity ?? '-',
-        actual: item.actualQuantity ?? '-',
+        expected: quantity.expected,
+        actual: quantity.actual ?? '-',
         tolerance: item.tolerance ?? '-',
-        unit: item.unit,
+        unit: quantity.unit,
         status: item.status,
+        grn:
+          (
+            grnNumbersByIngredient.get(
+              `${batch.batchNumber}|${item.stepSequence ?? '-'}|${item.ingredientName}`
+            ) ?? []
+          ).join(', ') || '-',
         weighedAt: item.weighedAt ?? '-',
         completedAt: item.completedAt ?? '-',
-      }));
+        };
+      });
 
       tables.push({
         title: `3. Batch ${batch.batchNumber} - Ingredients & Weighing`,
@@ -973,6 +1056,7 @@ export class ReportsService {
           { header: 'Batch Type', key: 'batchType', width: 0.9 },
           { header: 'Ingredient', key: 'ingredient', width: 1.4 },
           { header: 'Material', key: 'material', width: 1.3 },
+          { header: 'GR No.', key: 'grn', width: 1.1 },
           { header: 'Expected', key: 'expected', width: 0.9, align: 'right' },
           { header: 'Actual', key: 'actual', width: 0.8, align: 'right' },
           { header: 'Tolerance', key: 'tolerance', width: 0.9, align: 'right' },
@@ -983,6 +1067,32 @@ export class ReportsService {
         ],
         rows: ingredientRows,
       });
+
+      // Inward GR numbers for each ingredient of this batch
+      const batchGrnRows = ingredientGrnRows.filter(
+        (row) => row.batchNumber === batch.batchNumber
+      );
+
+      if (batchGrnRows.length > 0) {
+        tables.push({
+          title: `Batch ${batch.batchNumber} - Inward GR Numbers Used`,
+          note: 'GR quantities are derived from inward lots using FIFO (earliest expiry first) allocation, the same split shown in the process-tracking ingredient details.',
+          columns: [
+            { header: 'Step', key: 'step', width: 0.6, align: 'center' },
+            { header: 'Ingredient', key: 'ingredient', width: 1.4 },
+            { header: 'Material', key: 'material', width: 1.2 },
+            { header: 'GR No.', key: 'grnNumber', width: 1.1 },
+            { header: 'GR Date', key: 'grnDate', width: 0.9 },
+            { header: 'Inward Batch', key: 'inwardBatch', width: 0.9 },
+            { header: 'Supplier', key: 'supplier', width: 1.2 },
+            { header: 'Mfg Date', key: 'mfgDate', width: 0.8 },
+            { header: 'Exp Date', key: 'expDate', width: 0.8 },
+            { header: 'Qty Used', key: 'quantity', width: 0.7, align: 'right' },
+            { header: 'Unit', key: 'unit', width: 0.5, align: 'center' },
+          ],
+          rows: batchGrnRows,
+        });
+      }
 
       // Process Execution
       const kneader = batch.kneaderExecution;
@@ -1189,31 +1299,6 @@ export class ReportsService {
     // user filled in on the Generate Report form.
     if (scope === 'batch' && batches.length > 0) {
       const batch = batches[0];
-
-      const grnRows = await this.buildGrnUsageRows([
-        {
-          batchNumber: batch.batchNumber,
-          ingredients: batch.ingredients as unknown as BatchIngredientLike[],
-        },
-      ]);
-
-      if (grnRows.length > 0) {
-        tables.push({
-          title: `${tables.length + 1}. Batch ${batch.batchNumber} - Inward GR Numbers Used`,
-          note: 'GR quantities are derived from inward lots using FIFO (earliest expiry first) allocation.',
-          columns: [
-            { header: 'GR No.', key: 'grnNumber', width: 1.2 },
-            { header: 'GR Date', key: 'grnDate', width: 0.9 },
-            { header: 'Inward Batch', key: 'inwardBatch', width: 1 },
-            { header: 'Supplier', key: 'supplier', width: 1.3 },
-            { header: 'Material', key: 'material', width: 1.3 },
-            { header: 'Ingredient(s)', key: 'ingredient', width: 1.4 },
-            { header: 'Qty Used', key: 'quantity', width: 0.8, align: 'right' },
-            { header: 'Unit', key: 'unit', width: 0.6, align: 'center' },
-          ],
-          rows: grnRows,
-        });
-      }
 
       const parameterRows = (batchParameters ?? []).filter(
         (row) =>
