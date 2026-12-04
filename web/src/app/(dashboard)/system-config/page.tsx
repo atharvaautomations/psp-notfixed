@@ -49,6 +49,14 @@ import {
   useSystemSettings,
 } from '@/hooks/useSystemConfig';
 
+/** Which labels each System Config printer row is used for. */
+const PRINTER_ROLES: Record<string, string> = {
+  PRINTER_1: 'Inward labels',
+  PRINTER_2: 'Weighing labels',
+  PRINTER_3: 'Mixing labels',
+  PRINTER_4: 'QC labels',
+};
+
 function statusClasses(status?: string) {
   switch (status) {
     case 'ONLINE':
@@ -396,6 +404,12 @@ export default function SystemConfigPage() {
 
                   <h3 className="mt-4 font-semibold">{printer.name}</h3>
 
+                  {PRINTER_ROLES[printer.key] && (
+                    <div className="mt-0.5 text-xs text-gray-500">
+                      Used for {PRINTER_ROLES[printer.key]}
+                    </div>
+                  )}
+
                   <div className="mt-2 text-sm text-gray-600">
                     {printer.host}
                     {printer.port ? `:${printer.port}` : ''}
@@ -612,6 +626,21 @@ export default function SystemConfigPage() {
                 placeholder="MODBUS_TCP"
               />
             </div>
+
+            {selectedDevice?.type === 'PRINTER' &&
+              PRINTER_ROLES[selectedDevice.key] && (
+                <p className="text-xs text-gray-500">
+                  Used for {PRINTER_ROLES[selectedDevice.key]}. The saved
+                  address is applied to printing immediately.
+                </p>
+              )}
+
+            {selectedDevice?.type === 'PLC' && (
+              <p className="text-xs text-gray-500">
+                The saved address is applied to PLC communication
+                automatically.
+              </p>
+            )}
           </div>
 
           <DialogFooter>
@@ -620,7 +649,7 @@ export default function SystemConfigPage() {
             </Button>
 
             <Button
-              disabled={updatingDevice}
+              disabled={updatingDevice || !deviceHost.trim()}
               onClick={async () => {
                 if (!selectedDevice) return;
 

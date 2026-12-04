@@ -1,8 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import * as net from 'net';
 
 import { PrismaService } from '../prisma/prisma.service';
+import { applyPrinterDeviceConfig } from '../printer/config/printer.config';
 
 import { UpdateDeviceDto } from './dto/update-device.dto';
 import { UpdateServiceDto } from './dto/update-service.dto';
@@ -40,10 +41,60 @@ const DEFAULT_SETTINGS: Prisma.SystemSettingCreateManyInput[] = [
 ];
 
 @Injectable()
-export class SystemConfigService {
+export class SystemConfigService implements OnModuleInit {
   constructor(private readonly prisma: PrismaService) {}
 
   private defaultsEnsured = false;
+
+  async onModuleInit() {
+    await this.ensureDefaults();
+    await this.applyRuntimeDeviceConfig();
+  }
+
+  /**
+   * Load the operator-managed device addresses into the runtime configuration
+   * used by the communication services, so an address saved on the System
+   * Configuration page is what the services actually connect to.
+   */
+  private async applyRuntimeDeviceConfig() {
+    const devices = await this.prisma.systemDevice.findMany({
+      select: {
+        key: true,
+        type: true,
+        host: true,
+        port: true,
+      },
+    });
+
+    applyPrinterDeviceConfig(
+      devices.filter((device) => device.type === 'PRINTER')
+    );
+  }
+
+  /**
+   * PLC endpoints for the PLC service. The PLC service has no user session, so
+   * it reads the same values the System Configuration page writes.
+   */
+  async getPlcEndpoints() {
+    await this.ensureDefaults();
+
+    const devices = await this.prisma.systemDevice.findMany({
+      where: {
+        type: 'PLC',
+      },
+      orderBy: {
+        sortOrder: 'asc',
+      },
+      select: {
+        key: true,
+        host: true,
+        port: true,
+        enabled: true,
+      },
+    });
+
+    return { devices };
+  }
 
   /**
    * Populate missing baseline rows once. Existing rows are never overwritten,
@@ -113,12 +164,17 @@ export class SystemConfigService {
   async updateDevice(key: string, dto: UpdateDeviceDto) {
     await this.getDevice(key);
 
-    return this.prisma.systemDevice.update({
+    const device = await this.prisma.systemDevice.update({
       where: {
         key,
       },
       data: dto,
     });
+
+    // Keep the runtime endpoints in step with what the operator just saved.
+    await this.applyRuntimeDeviceConfig();
+
+    return device;
   }
 
   async getServices() {

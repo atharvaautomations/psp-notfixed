@@ -1,3 +1,7 @@
+/**
+ * Factory defaults. host/port are replaced at runtime with the values saved on
+ * the System Configuration page (see DeviceConfigService).
+ */
 export const PRODUCTION_PLC = {
   host: '192.168.1.5',
   port: 502,
@@ -7,5 +11,5 @@ export const PRODUCTION_PLC = {
   offsets: {
     M: 2048,
     D: 4096,
-  },
-} as const;
+  } as const,
+};

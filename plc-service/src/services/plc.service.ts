@@ -36,10 +36,67 @@ export class PlcService {
 
   private readonly reconnectDelayMs = 5000;
 
-  async start(): Promise<void> {
-    void this.connectWithRetry(PlcType.PRODUCTION, PRODUCTION_PLC);
+  /**
+   * Live connection settings. These point at the same objects exported by the
+   * config modules, so consumers such as the device-status service read the
+   * address an operator configured on the System Configuration page.
+   */
+  private readonly configs: Record<PlcType, PlcConfig> = {
+    [PlcType.PRODUCTION]: PRODUCTION_PLC,
+    [PlcType.MIXING]: MIXING_PLC,
+  };
 
-    void this.connectWithRetry(PlcType.MIXING, MIXING_PLC);
+  async start(): Promise<void> {
+    void this.connectWithRetry(
+      PlcType.PRODUCTION,
+      this.configs[PlcType.PRODUCTION]
+    );
+
+    void this.connectWithRetry(PlcType.MIXING, this.configs[PlcType.MIXING]);
+  }
+
+  getConfig(type: PlcType): PlcConfig {
+    return this.configs[type];
+  }
+
+  /**
+   * Point a PLC at a new host/port and reconnect with the existing Modbus TCP
+   * client. Connection handling itself is unchanged.
+   */
+  async updateConnection(
+    type: PlcType,
+    host: string,
+    port: number
+  ): Promise<void> {
+    const config = this.configs[type];
+
+    if (config.host === host && config.port === port) {
+      return;
+    }
+
+    config.host = host;
+    config.port = port;
+
+    console.log(
+      `${type} PLC address updated from System Configuration: ${host}:${port}`
+    );
+
+    this.connected[type] = false;
+
+    const timer = this.reconnectTimers[type];
+
+    if (timer) {
+      clearTimeout(timer);
+      delete this.reconnectTimers[type];
+    }
+
+    const client = this.getClient(type);
+
+    if (client.isOpen) {
+      client.close(() => undefined);
+    }
+
+    await this.connectWithRetry(type, config);
   }
 
   private getClient(type: PlcType): ModbusRTU {
@@ -122,7 +179,7 @@ export class PlcService {
 
     console.error(`${type} PLC communication failed: ${message}`);
 
-    const config = type === PlcType.PRODUCTION ? PRODUCTION_PLC : MIXING_PLC;
+    const config = this.configs[type];
 
     this.scheduleReconnect(type, config);
   }

@@ -8,6 +8,7 @@ import { KneaderPlcService } from './services/kneader-plc.service';
 import { MixingListenerService } from './services/mixing-listner.service';
 import { MixingPlcService } from './services/mixing-plc.service';
 import { DeviceStatusService } from './services/device-status.service';
+import { DeviceConfigService } from './services/device-config.service';
 
 const host = process.env.HOST ?? '0.0.0.0';
 const port = process.env.PORT ? Number(process.env.PORT) : 3002;
@@ -20,6 +21,10 @@ async function bootstrap() {
 
   const plcService = new PlcService();
   await plcService.start();
+
+  // Follow the PLC addresses configured on the System Configuration page.
+  const deviceConfigService = new DeviceConfigService(plcService);
+  deviceConfigService.start();
 
   const weighingPlcService = new WeighingPlcService(plcService);
 
