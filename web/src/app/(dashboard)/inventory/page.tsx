@@ -276,24 +276,22 @@ export default function InventoryDashboard() {
       unitFilter === 'All Units' ? DISPLAY_UNITS : [unitFilter];
 
     if (byUnitValues) {
-      unitsToExport.forEach((unit) =>
+      // Kept unit-major so the PDF lays the three unit metrics out on one row
+      // (Inward, Outward, Current Stock) for each measurement unit.
+      unitsToExport.forEach((unit) => {
         kpis.push({
           label: `Total Inward (${UNIT_LABELS[unit]})`,
           value: byUnitValues[unit]?.inward ?? 0,
-        })
-      );
-      unitsToExport.forEach((unit) =>
+        });
         kpis.push({
           label: `Total Outward (${UNIT_LABELS[unit]})`,
           value: byUnitValues[unit]?.outward ?? 0,
-        })
-      );
-      unitsToExport.forEach((unit) =>
+        });
         kpis.push({
           label: `Current Stock (${UNIT_LABELS[unit]})`,
           value: byUnitValues[unit]?.currentStock ?? 0,
-        })
-      );
+        });
+      });
     }
 
     kpis.push({ label: 'Total Materials', value: summary?.totalMaterials ?? 0 });
@@ -434,6 +432,8 @@ export default function InventoryDashboard() {
       tables: [
         {
           title: 'Inward vs Outward Trend',
+          // Already shown as a bar chart above, so the PDF skips the table.
+          hideInPdf: true,
           columns: [
             { header: 'Month', key: 'month', width: 1.2 },
             { header: 'Inward', key: 'inward', width: 1, align: 'right' },
@@ -492,6 +492,7 @@ export default function InventoryDashboard() {
           <ExportButton
             getReport={buildInventoryReport}
             disabled={!filterReady || summaryLoading || materialsLoading}
+            formats={['pdf']}
           />
         </div>
       </div>

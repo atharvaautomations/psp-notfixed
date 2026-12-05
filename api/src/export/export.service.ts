@@ -11,6 +11,7 @@ import type {
   ReportChart,
   ReportFormat,
   ReportPayload,
+  ReportKpi,
   ReportPieChart,
   ReportPieDatum,
   ReportTable,
@@ -948,8 +949,9 @@ export class ExportService {
       y = this.drawPdfCharts(doc, report.charts, left, contentWidth, y, pageBottom, report.title);
     }
 
-    // Tables
-    for (const table of report.tables) {
+    // Tables (a table can opt out of the PDF when a chart above it already
+    // shows the same data).
+    for (const table of report.tables.filter((item) => !item.hideInPdf)) {
       // Keep at least a few rows on the page so a table never starts with a
       // stranded header at the very bottom.
       if (y > pageBottom - 110) {
@@ -995,42 +997,77 @@ export class ExportService {
     const items = kpis ?? [];
     if (items.length === 0) return y;
 
-    const cols = Math.min(4, items.length);
     const gap = 10;
-    const cardWidth = (contentWidth - gap * (cols - 1)) / cols;
     const cardHeight = 46;
-    const rows = Math.ceil(items.length / cols);
+    const rows = this.kpiRows(items);
 
-    items.forEach((kpi, index) => {
-      const col = index % cols;
-      const row = Math.floor(index / cols);
-      const x = left + col * (cardWidth + gap);
-      const cy = y + row * (cardHeight + gap);
+    rows.forEach((rowItems) => {
+      const cols = rowItems.length;
+      const cardWidth = (contentWidth - gap * (cols - 1)) / cols;
 
-      doc
-        .roundedRect(x, cy, cardWidth, cardHeight, 6)
-        .fillAndStroke('#f1f5f9', '#e2e8f0');
+      rowItems.forEach((kpi, col) => {
+        const x = left + col * (cardWidth + gap);
 
-      doc
-        .fillColor('#64748b')
-        .font('Helvetica')
-        .fontSize(7.5)
-        .text(pdfSafe(kpi.label), x + 10, cy + 8, {
-          width: cardWidth - 20,
-          ellipsis: true,
-        });
+        doc
+          .roundedRect(x, y, cardWidth, cardHeight, 6)
+          .fillAndStroke('#f1f5f9', '#e2e8f0');
 
-      doc
-        .fillColor('#0f172a')
-        .font('Helvetica-Bold')
-        .fontSize(14)
-        .text(pdfSafe(displayValue(kpi.value)), x + 10, cy + 21, {
-          width: cardWidth - 20,
-          ellipsis: true,
-        });
+        doc
+          .fillColor('#64748b')
+          .font('Helvetica')
+          .fontSize(7.5)
+          .text(pdfSafe(kpi.label), x + 10, y + 8, {
+            width: cardWidth - 20,
+            ellipsis: true,
+          });
+
+        doc
+          .fillColor('#0f172a')
+          .font('Helvetica-Bold')
+          .fontSize(14)
+          .text(pdfSafe(displayValue(kpi.value)), x + 10, y + 21, {
+            width: cardWidth - 20,
+            ellipsis: true,
+          });
+      });
+
+      y += cardHeight + gap;
     });
 
-    return y + rows * (cardHeight + gap) + 4;
+    return y + 4;
+  }
+
+  /**
+   * Group KPI cards into aligned rows: cards belonging to the same measurement
+   * unit (label ends with "(KG)" etc.) stay on one row, so the PDF shows
+   * Inward / Outward / Current Stock together for each unit, followed by the
+   * unit-less totals. Groups of up to four cards fill a single row.
+   */
+  private kpiRows(items: ReportKpi[]): ReportKpi[][] {
+    const groups: ReportKpi[][] = [];
+    let currentTag: string | null = null;
+
+    items.forEach((item) => {
+      const match = /\(([^()]+)\)\s*$/.exec(item.label ?? '');
+      const tag = match ? match[1] : null;
+
+      if (groups.length > 0 && tag === currentTag) {
+        groups[groups.length - 1].push(item);
+      } else {
+        groups.push([item]);
+        currentTag = tag;
+      }
+    });
+
+    const rows: ReportKpi[][] = [];
+    groups.forEach((group) => {
+      const perRow = group.length <= 4 ? group.length : 3;
+      for (let index = 0; index < group.length; index += perRow) {
+        rows.push(group.slice(index, index + perRow));
+      }
+    });
+
+    return rows;
   }
 
   // ---------------------------------------------------------------------------
@@ -1278,16 +1315,18 @@ export class ExportService {
     const markerGap = 4;
     const itemGap = 10;
     const legendRowHeight = 12;
-    const maxLabelWidth = Math.max(width * 0.4, 40);
+    const maxLabelWidth = Math.max(width * 0.46, 60);
 
     doc.font('Helvetica').fontSize(legendFontSize);
     const legendRows: Array<Array<{ index: number; label: string; width: number }>> = [];
     let currentRow: Array<{ index: number; label: string; width: number }> = [];
     let currentRowWidth = 0;
     items.forEach((datum, index) => {
+      // The on-screen tooltip value is printed next to the name so the PDF
+      // legend reads "Material (120)" for every slice.
       const label = this.fitText(
         doc,
-        pdfSafe(datum.label),
+        `${pdfSafe(datum.label)} (${displayValue(datum.value)})`,
         maxLabelWidth,
         'Helvetica',
         legendFontSize
@@ -1471,7 +1510,18 @@ export class ExportService {
       y += 13;
     }
 
-    const headerHeight = 18;
+    // Size the header band from the wrapped header text so long column names
+    // ("Total Outward", "Expired Qty") fit on two lines instead of being
+    // clipped by a fixed-height strip.
+    doc.font('Helvetica-Bold').fontSize(8);
+    let headerHeight = 18;
+    cols.forEach((col, i) => {
+      const needed =
+        doc.heightOfString(pdfSafe(col.header) || ' ', {
+          width: widths[i] - 8,
+        }) + 8;
+      headerHeight = Math.max(headerHeight, Math.min(needed, 34));
+    });
 
     const drawHeader = () => {
       let x = left;
@@ -1480,10 +1530,9 @@ export class ExportService {
         doc.rect(x, y, widths[i], headerHeight).fill(ACCENT_BG_PDF);
         doc
           .fillColor('#ffffff')
-          .text(pdfSafe(col.header), x + 4, y + 5, {
+          .text(pdfSafe(col.header), x + 4, y + 6, {
             width: widths[i] - 8,
             align: col.align ?? 'left',
-            ellipsis: true,
           });
         x += widths[i];
       });

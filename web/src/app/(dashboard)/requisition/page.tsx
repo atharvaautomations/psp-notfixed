@@ -322,7 +322,11 @@ export default function RequisitionPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <ExportButton getReport={buildRequisitionReport} disabled={isLoading} />
+          <ExportButton
+            getReport={buildRequisitionReport}
+            disabled={isLoading}
+            formats={['pdf']}
+          />
           <Button
             onClick={() => setOpenCreate(true)}
             className="bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-2"

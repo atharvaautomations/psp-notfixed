@@ -13,6 +13,11 @@ export interface ExportTable {
   columns: ExportColumn[];
   rows: Array<Record<string, any>>;
   note?: string;
+  /**
+   * Keep this table out of the PDF export (used when a chart already shows the
+   * same data). The Excel export still includes it.
+   */
+  hideInPdf?: boolean;
 }
 
 export interface ExportKpi {

@@ -181,7 +181,6 @@ export default function SchedulesPage() {
               <TableHeader>
                 <TableRow>
                   {[
-                    { key: 'scheduleCode', label: 'Schedule Code' },
                     { key: 'executionCode', label: 'Execution' },
                     { key: 'recipeName', label: 'Recipe' },
                     { key: 'recipeVersion', label: 'Version' },
@@ -212,7 +211,7 @@ export default function SchedulesPage() {
               <TableBody>
                 {isLoading ? (
                   <TableRow>
-                    <TableCell colSpan={8} className="text-center py-8">
+                    <TableCell colSpan={7} className="text-center py-8">
                       Loading schedules...
                     </TableCell>
                   </TableRow>
@@ -228,7 +227,6 @@ export default function SchedulesPage() {
                       key={schedule.id}
                       className="cursor-pointer hover:bg-gray-50"
                     >
-                      <TableCell className="font-mono text-sm">{schedule.scheduleCode}</TableCell>
                       <TableCell className="font-medium">{schedule.executionCode}</TableCell>
                       <TableCell>{schedule.recipeName}</TableCell>
                       <TableCell>v{schedule.recipeVersion}</TableCell>

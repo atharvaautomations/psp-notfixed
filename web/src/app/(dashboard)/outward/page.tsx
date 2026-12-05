@@ -424,7 +424,11 @@ export default function OutwardPage() {
           icon="📤"
         />
         <div className="flex items-center gap-2 sm:pt-2">
-          <ExportButton getReport={buildOutwardReport} disabled={isLoading} />
+          <ExportButton
+            getReport={buildOutwardReport}
+            disabled={isLoading}
+            formats={['pdf']}
+          />
         </div>
       </div>
 

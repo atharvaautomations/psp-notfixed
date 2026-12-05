@@ -295,29 +295,23 @@ export default function InwardPage() {
     const kpis: ExportKpi[] = [];
     const unitsToExport: DisplayUnit[] =
       unitFilter === 'All Units' ? DISPLAY_UNITS : [unitFilter];
+    // Unit-major so every unit keeps its four metrics together in the PDF.
     unitsToExport.forEach((unit) => {
       kpis.push({
         label: `Total Materials (${UNIT_LABELS[unit]})`,
         value: stats.perUnit[unit].total,
       });
-    });
-    unitsToExport.forEach((unit) => {
       kpis.push({
         label: `Active Items (${UNIT_LABELS[unit]})`,
         value: stats.perUnit[unit].active,
       });
-    });
-    unitsToExport.forEach((unit) => {
       kpis.push({
         label: `Expired (${UNIT_LABELS[unit]})`,
         value: stats.perUnit[unit].expired,
       });
-    });
-    unitsToExport.forEach((unit) => {
       kpis.push({
         label: `Total Quantity (${UNIT_LABELS[unit]})`,
-        value:
-          Math.round(stats.perUnit[unit].quantity * 100) / 100,
+        value: Math.round(stats.perUnit[unit].quantity * 100) / 100,
       });
     });
 
@@ -492,7 +486,11 @@ export default function InwardPage() {
 
         <div className="flex items-center gap-2 sm:pt-2">
           <UnitFilterSelect value={unitFilter} onChange={setUnitFilter} />
-          <ExportButton getReport={buildInwardReport} disabled={isLoading} />
+          <ExportButton
+            getReport={buildInwardReport}
+            disabled={isLoading}
+            formats={['pdf']}
+          />
         </div>
       </div>
 

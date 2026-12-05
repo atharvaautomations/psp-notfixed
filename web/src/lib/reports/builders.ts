@@ -67,24 +67,22 @@ export function buildDashboardReport(input: DashboardReportInput): ExportReport 
   const byUnitValues = summary?.byUnit;
 
   if (byUnitValues) {
-    unitsToExport.forEach((unit) =>
+    // Kept unit-major so the PDF can lay the three unit metrics out on one row
+    // (Inward, Outward, Current Stock) for each measurement unit.
+    unitsToExport.forEach((unit) => {
       kpis.push({
         label: `Total Inward (${UNIT_LABELS[unit]})`,
         value: byUnitValues[unit]?.inward ?? 0,
-      })
-    );
-    unitsToExport.forEach((unit) =>
+      });
       kpis.push({
         label: `Total Outward (${UNIT_LABELS[unit]})`,
         value: byUnitValues[unit]?.outward ?? 0,
-      })
-    );
-    unitsToExport.forEach((unit) =>
+      });
       kpis.push({
         label: `Current Stock (${UNIT_LABELS[unit]})`,
         value: byUnitValues[unit]?.currentStock ?? 0,
-      })
-    );
+      });
+    });
   }
 
   kpis.push({ label: 'Total Materials', value: summary?.totalMaterials ?? 0 });
@@ -161,7 +159,7 @@ export function buildDashboardReport(input: DashboardReportInput): ExportReport 
           { header: 'Date', key: 'date', width: 1.1 },
           { header: 'Type', key: 'type', width: 0.8 },
           { header: 'Material', key: 'materialName', width: 1.6 },
-          { header: 'Party', key: 'partyName', width: 1.4 },
+          { header: 'Supplier', key: 'partyName', width: 1.4 },
           { header: 'Quantity', key: 'quantity', width: 0.9, align: 'right' },
           { header: 'Unit', key: 'unit', width: 0.6, align: 'center' },
           { header: 'Status', key: 'status', width: 0.9 },
@@ -193,6 +191,8 @@ export function buildDashboardReport(input: DashboardReportInput): ExportReport 
       },
       {
         title: 'Inward vs Outward Trend',
+        // Already shown as a bar chart above, so the PDF skips the table.
+        hideInPdf: true,
         columns: [
           { header: 'Month', key: 'month', width: 1.2 },
           { header: 'Inward', key: 'inward', width: 1, align: 'right' },
@@ -244,24 +244,22 @@ export function buildInventoryReport(input: InventoryReportInput): ExportReport 
   const byUnitValues = summary?.byUnit;
 
   if (byUnitValues) {
-    unitsToExport.forEach((unit) =>
+    // Kept unit-major so the PDF can lay the three unit metrics out on one row
+    // (Inward, Outward, Current Stock) for each measurement unit.
+    unitsToExport.forEach((unit) => {
       kpis.push({
         label: `Total Inward (${UNIT_LABELS[unit]})`,
         value: byUnitValues[unit]?.inward ?? 0,
-      })
-    );
-    unitsToExport.forEach((unit) =>
+      });
       kpis.push({
         label: `Total Outward (${UNIT_LABELS[unit]})`,
         value: byUnitValues[unit]?.outward ?? 0,
-      })
-    );
-    unitsToExport.forEach((unit) =>
+      });
       kpis.push({
         label: `Current Stock (${UNIT_LABELS[unit]})`,
         value: byUnitValues[unit]?.currentStock ?? 0,
-      })
-    );
+      });
+    });
   }
 
   kpis.push({ label: 'Total Materials', value: summary?.totalMaterials ?? 0 });
@@ -421,6 +419,8 @@ export function buildInventoryReport(input: InventoryReportInput): ExportReport 
     tables: [
       {
         title: 'Inward vs Outward Trend',
+        // Already shown as a bar chart above, so the PDF skips the table.
+        hideInPdf: true,
         columns: [
           { header: 'Month', key: 'month', width: 1.2 },
           { header: 'Inward', key: 'inward', width: 1, align: 'right' },
@@ -571,25 +571,20 @@ export function buildInwardReport(input: InwardReportInput): ExportReport {
   const kpis: ExportKpi[] = [];
   const unitsToExport: DisplayUnit[] =
     unitFilter === 'All Units' ? DISPLAY_UNITS : [unitFilter];
+  // Unit-major so every unit keeps its four metrics together in the PDF.
   unitsToExport.forEach((unit) => {
     kpis.push({
       label: `Total Materials (${UNIT_LABELS[unit]})`,
       value: perUnit[unit].total,
     });
-  });
-  unitsToExport.forEach((unit) => {
     kpis.push({
       label: `Active Items (${UNIT_LABELS[unit]})`,
       value: perUnit[unit].active,
     });
-  });
-  unitsToExport.forEach((unit) => {
     kpis.push({
       label: `Expired (${UNIT_LABELS[unit]})`,
       value: perUnit[unit].expired,
     });
-  });
-  unitsToExport.forEach((unit) => {
     kpis.push({
       label: `Total Quantity (${UNIT_LABELS[unit]})`,
       value: Math.round(perUnit[unit].quantity * 100) / 100,
