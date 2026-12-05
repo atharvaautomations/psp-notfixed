@@ -260,21 +260,6 @@ export class ReportsService {
     const ingredients = executionBatch?.ingredients ?? [];
     const label = finalBatch.labelInfo[0];
 
-    const materialNames = Array.from(
-      new Set(ingredients.map((item) => item.materialName).filter(Boolean))
-    );
-
-    const consumedQrs = materialNames.length
-      ? await this.prisma.inwardQrCode.findMany({
-          where: {
-            state: 'CONSUMED',
-            inward: { materialName: { in: materialNames } },
-          },
-          include: { inward: true },
-          orderBy: { consumedAt: 'asc' },
-        })
-      : [];
-
     const tables: ReportTable[] = [];
 
     // 1. Batch overview
@@ -352,26 +337,105 @@ export class ReportsService {
     });
 
     // 3. Inward batch traceability (per material, may include multiple batches)
-    const inwardRows = consumedQrs.map((qr) => ({
-      materialName: qr.inward.materialName,
-      inwardBatchNumber: qr.inward.batchNumber ?? '-',
-      supplierName: qr.inward.supplierName ?? '-',
-      grnNumber: qr.inward.grnNumber ?? '-',
-      quantity: qr.inward.quantity,
-      unit: qr.inward.unit,
-      bagNo: qr.bagNo,
-      inwardQrId: qr.qrId,
-      mfgDate: qr.inward.mfgDate ?? '-',
-      expDate: qr.inward.expDate ?? '-',
-      consumedAt: qr.consumedAt ?? '-',
-    }));
+    // Inward stock is tracked per lot and nothing links an execution ingredient
+    // to a specific inward bag, so the quantity required for each material of
+    // this batch is allocated over the inward lots of that material (earliest
+    // expiry first) - the same FIFO resolution Process Tracking uses.
+    const requiredByMaterial = new Map<string, number>();
+    for (const ingredient of ingredients) {
+      if (!ingredient.materialName) continue;
+      const quantity = resolveIngredientQuantity(
+        ingredient as unknown as BatchIngredientLike
+      );
+      const required = quantity.actual ?? quantity.expected;
+      if (required <= 0) continue;
+      requiredByMaterial.set(
+        ingredient.materialName,
+        round3((requiredByMaterial.get(ingredient.materialName) ?? 0) + required)
+      );
+    }
+
+    const inwardLots = requiredByMaterial.size
+      ? await this.prisma.inwardEntry.findMany({
+          where: { materialName: { in: [...requiredByMaterial.keys()] } },
+          orderBy: [{ expDate: 'asc' }, { createdAt: 'asc' }],
+          include: { qrCodes: { orderBy: { bagNo: 'asc' } } },
+        })
+      : [];
+
+    const inwardRows = [...requiredByMaterial.entries()].flatMap(
+      ([materialName, required]) => {
+        const rows: Array<Record<string, string | number | Date>> = [];
+        let remaining = required;
+
+        for (const lot of inwardLots) {
+          if (remaining <= 0) break;
+          if (lot.materialName !== materialName) continue;
+
+          const lotQuantity = toNumber(lot.quantity);
+          if (lotQuantity <= 0) continue;
+
+          const allocated = Math.min(lotQuantity, remaining);
+          remaining = round3(remaining - allocated);
+
+          const bagWeight = toNumber(lot.bagWeight);
+          // Draw the bags in order until the allocated quantity is covered.
+          const bagsNeeded = lot.qrCodes.length
+            ? Math.min(
+                lot.qrCodes.length,
+                Math.max(1, Math.ceil(allocated / (bagWeight || allocated)))
+              )
+            : 0;
+          const bags = lot.qrCodes.slice(0, bagsNeeded);
+
+          const baseRow = {
+            materialName: lot.materialName,
+            inwardBatchNumber: lot.batchNumber ?? '-',
+            supplierName: lot.supplierName ?? '-',
+            grnNumber: lot.grnNumber ?? `Inward #${lot.id}`,
+            unit: lot.unit,
+            mfgDate: formatDateOnly(lot.mfgDate),
+            expDate: formatDateOnly(lot.expDate),
+          };
+
+          if (bags.length === 0) {
+            rows.push({
+              ...baseRow,
+              quantity: round3(allocated),
+              bagNo: '-',
+              inwardQrId: '-',
+              consumedAt: '-',
+            });
+            continue;
+          }
+
+          let lotRemaining = allocated;
+          for (const bag of bags) {
+            const quantity = round3(
+              Math.min(bagWeight > 0 ? bagWeight : allocated, lotRemaining)
+            );
+            lotRemaining = round3(lotRemaining - quantity);
+
+            rows.push({
+              ...baseRow,
+              quantity,
+              bagNo: bag.bagNo,
+              inwardQrId: bag.qrId,
+              consumedAt: bag.consumedAt ?? bag.scannedAtProduction ?? '-',
+            });
+          }
+        }
+
+        return rows;
+      }
+    );
 
     tables.push({
       title: '3. Inward Batch Traceability',
       note:
         inwardRows.length > 0
-          ? `${inwardRows.length} inward bag/batch record(s) consumed for the materials in this QC batch`
-          : 'No consumed inward batch records found for the materials in this batch',
+          ? `${inwardRows.length} inward lot record(s) traced for the materials in this QC batch`
+          : 'No inward batch records found for the materials in this batch',
       columns: [
         { header: 'Material', key: 'materialName', width: 1.5 },
         { header: 'Inward Batch', key: 'inwardBatchNumber', width: 1.1 },

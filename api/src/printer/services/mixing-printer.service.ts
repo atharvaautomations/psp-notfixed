@@ -22,6 +22,33 @@ export class MixingPrinterService {
       },
       select: {
         createdAt: true,
+        recipe: {
+          select: {
+            recipeCode: true,
+            masterBatchCompoundName: true,
+          },
+        },
+        executionBatch: {
+          select: {
+            batchNumber: true,
+            finalBatch: {
+              select: {
+                labelInfo: {
+                  select: { compoundName: true },
+                  orderBy: { createdAt: 'desc' },
+                  take: 1,
+                },
+              },
+            },
+            execution: {
+              select: {
+                recipeCode: true,
+                productionBatchNumber: true,
+                masterBatchExpiringDate: true,
+              },
+            },
+          },
+        },
       },
     });
 
@@ -31,10 +58,28 @@ export class MixingPrinterService {
       );
     }
 
+    const completedAt = masterBatch.createdAt;
+    const execution = masterBatch.executionBatch?.execution;
+
     const tspl = buildMixingLabel({
       ...data,
       labelType: 'MASTER',
-      completedAt: masterBatch.createdAt,
+      completedAt,
+      recipeCode:
+        execution?.recipeCode ??
+        masterBatch.recipe?.recipeCode ??
+        data.recipeCode,
+      batchNumber: masterBatch.executionBatch?.batchNumber ?? data.batchNumber,
+      productionBatchNumber: execution?.productionBatchNumber ?? undefined,
+      compoundName: firstValue(
+        masterBatch.recipe?.masterBatchCompoundName,
+        masterBatch.executionBatch?.finalBatch?.labelInfo?.[0]?.compoundName
+      ),
+      mixingDate: formatDate(completedAt),
+      mixingTime: formatTime(completedAt),
+      expiryDate: execution?.masterBatchExpiringDate
+        ? formatDate(execution.masterBatchExpiringDate)
+        : undefined,
     });
 
     const printer = PRINTERS.mixing;
@@ -54,6 +99,11 @@ export class MixingPrinterService {
         mixingCompletedAt: true,
         shift: true,
         expiryDate: true,
+        labelInfo: {
+          select: { compoundName: true },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        },
         executionBatch: {
           select: {
             execution: {
@@ -84,7 +134,10 @@ export class MixingPrinterService {
       labelType: 'FINAL',
       completedAt: finalBatch.createdAt,
       productionBatchNumber: finalBatch.executionBatch?.execution?.productionBatchNumber ?? undefined,
-      compoundName: finalBatch.executionBatch?.execution?.recipe?.finalBatchCompoundName ?? undefined,
+      compoundName: firstValue(
+        finalBatch.executionBatch?.execution?.recipe?.finalBatchCompoundName,
+        finalBatch.labelInfo?.[0]?.compoundName
+      ),
       mixingDate,
       mixingTime,
       shift: finalBatch.shift ?? undefined,
@@ -95,6 +148,21 @@ export class MixingPrinterService {
 
     await this.tscPrinterClient.send(printer.ip, printer.port, tspl);
   }
+}
+
+/**
+ * Returns the first non-empty value, so the label still shows a compound when
+ * the recipe field was left blank but the QC label info has one.
+ */
+function firstValue(
+  ...values: (string | null | undefined)[]
+): string | undefined {
+  for (const value of values) {
+    if (value && value.trim()) {
+      return value.trim();
+    }
+  }
+  return undefined;
 }
 
 function formatDate(value: Date | string): string {
