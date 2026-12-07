@@ -277,19 +277,19 @@ export default function QrPreviewPage() {
               <div className="grid grid-cols-2 gap-6 md:grid-cols-4">
                 <Detail
                   label="Expected Quantity"
-                  value={`${data.expectedQuantity} g`}
+                  value={`${data.expectedQuantity} kg`}
                 />
 
                 <Detail
                   label="Actual Quantity"
                   value={
                     data.actualQuantity != null
-                      ? `${data.actualQuantity} g`
+                      ? `${data.actualQuantity} kg`
                       : '-'
                   }
                 />
 
-                <Detail label="Tolerance" value={`± ${data.tolerance} g`} />
+                <Detail label="Tolerance" value={`± ${data.tolerance} kg`} />
 
                 <Detail label="Weighed At" value={formatDate(data.weighedAt)} />
 

@@ -43,7 +43,7 @@ export function generateWeighingTSPL(data: WeighingLabelData): string {
 
     `QRCODE 60,100,M,8,A,0,M2,"${escapeTsplText(data.qrId)}"`,
 
-    `TEXT 50,310,"0",0,9,9,"${escapeTsplText(data.qrId)}"`,
+    `TEXT 50,310,"0",0,7,7,"${escapeTsplText(data.qrId)}"`,
 
     'BAR 300,70,5,300',
 
@@ -63,9 +63,9 @@ export function generateWeighingTSPL(data: WeighingLabelData): string {
 
     `TEXT 330,255,"0",0,9,9,"BIN NO. : ${escapeTsplText(data.binNumber)}"`,
 
-    `TEXT 330,290,"0",0,9,9,"QUANTITY : ${data.quantity} GM"`,
+    `TEXT 330,290,"0",0,9,9,"QUANTITY : ${data.quantity} KG"`,
 
-    `TEXT 330,325,"0",0,9,9,"TOLERANCE : ${data.tolerance} GM"`,
+    `TEXT 330,325,"0",0,9,9,"TOLERANCE : ${data.tolerance} KG"`,
 
     `TEXT 700,340,"0",0,7,6,"${escapeTsplText(data.julianDate)}"`,
 

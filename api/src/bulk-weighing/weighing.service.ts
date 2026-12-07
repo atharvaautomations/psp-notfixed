@@ -162,9 +162,10 @@ export class WeighingService {
         );
       }
 
-      // PLC weighing quantity is in grams.
-      // Bin currentQuantity is maintained in KG.
-      const consumedKg = dto.weight / 1000;
+      // PLC weighing quantity is in grams, while every quantity in this system
+      // (expected quantity, bin stock, reports) is in KG. Convert once here and
+      // use the KG value for all further calculations and storage.
+      const consumedKg = Math.round((Number(dto.weight) / 1000) * 1000) / 1000;
 
       // Minimum-quantity protection: a weighing may not take the bin below its
       // configured minimum. The conditional update below re-checks this
@@ -183,13 +184,13 @@ export class WeighingService {
 
       const newBinQuantity = availableKg - consumedKg;
 
-      // Store actual weighing quantity in grams.
+      // Store actual weighing quantity in KG, matching the expected quantity.
       await tx.executionIngredient.update({
         where: {
           id: executionIngredient.id,
         },
         data: {
-          actualQuantity: dto.weight,
+          actualQuantity: consumedKg,
           completedAt: new Date(),
           status: IngredientExecutionStatus.WEIGHED,
         },
