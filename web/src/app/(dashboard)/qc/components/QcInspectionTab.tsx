@@ -11,6 +11,7 @@ import { toast } from '@/components/ui/use-toast';
 import { useRouter } from 'next/navigation';
 import { qcApi, type QcInspectionHistoryItem } from '../services/qc.api';
 import QcHistoryTable from './QcHistoryTable';
+import QcPendingExecutions from './QcPendingExecutions';
 
 export default function QcInspectionTab() {
   const router = useRouter();
@@ -117,7 +118,10 @@ export default function QcInspectionTab() {
         </div>
       </Card>
 
-      {/* 2. QC Inspection History Section */}
+      {/* 2. Pending QC for completed executions */}
+      <QcPendingExecutions />
+
+      {/* 3. QC Inspection History Section */}
       <Card className="border border-gray-200 p-6 bg-white shadow-sm">
         <div className="mb-4 flex items-center justify-between">
           <div>

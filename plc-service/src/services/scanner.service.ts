@@ -9,15 +9,25 @@ const backendUrl = process.env.BACKEND_URL ?? 'http://localhost:3000';
 export class ScannerService {
   private processing = false;
 
+  private timer?: NodeJS.Timeout;
+
   constructor(
     private readonly plcService: PlcService,
     private readonly weighingPlcService: WeighingPlcService
   ) {}
 
+  /** Stop the polling loop when the Windows service shuts down. */
+  stop(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
+  }
+
   async start(): Promise<void> {
     console.log('Scanner Service Started');
 
-    setInterval(async () => {
+    this.timer = setInterval(async () => {
       if (this.processing) {
         return;
       }

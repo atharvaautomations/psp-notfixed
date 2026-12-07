@@ -334,6 +334,25 @@ export interface QcInspectionDetail {
   parameters: QcInspectionParameter[];
 }
 
+export interface QcPendingExecutionBatch {
+  id: number;
+  batchNumber: number;
+  qrId: string;
+  qcStatus: 'PENDING' | 'CREATED' | 'COMPLETED';
+  qcCreatedAt: string | null;
+}
+
+export interface QcPendingExecution {
+  id: number;
+  executionCode: string;
+  productionBatchNumber: string | null;
+  totalBatches: number;
+  createdAt: string;
+  recipeCode: string | null;
+  recipeName: string | null;
+  batches: QcPendingExecutionBatch[];
+}
+
 export const qcApi = {
   getSpecifications: () => api.get<QcSpecification[]>('/qc/specification'),
 
@@ -370,6 +389,9 @@ export const qcApi = {
     api.get<{ limit: number }>('/qc/retest-limit'),
 
   getInspections: () => api.get<QcInspectionHistoryItem[]>('/qc/inspection'),
+
+  getPendingExecutions: () =>
+    api.get<QcPendingExecution[]>('/qc/pending-executions'),
 
   getInspectionById: (id: number) =>
     api.get<QcInspectionDetail>(`/qc/inspection/${id}`),

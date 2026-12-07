@@ -83,6 +83,11 @@ export class QcController {
     return this.qcService.findAllInspections();
   }
 
+  @Get('pending-executions')
+  findExecutionsPendingQc() {
+    return this.qcService.findExecutionsPendingQc();
+  }
+
   @Get('inspection/:id')
   findInspectionById(@Param('id', ParseIntPipe) id: number) {
     return this.qcService.findInspectionById(id);

@@ -1,3 +1,5 @@
+import './env';
+
 import express from 'express';
 import { PlcService } from './services/plc.service';
 import { ScannerService } from './services/scanner.service';
@@ -71,7 +73,7 @@ async function bootstrap() {
 
       res.status(500).json({
         success: false,
-        message: err.message || 'Failed to check device status',
+        message: err.message || 'Failed to check devices',
       });
     }
   });
@@ -97,10 +99,40 @@ async function bootstrap() {
     }
   });
 
-  //-------------------------------------------------------------------------------
-  app.listen(port, host, () => {
+  const server = app.listen(port, host, () => {
     console.log(`[ ready ] http://${host}:${port}`);
   });
+
+  // Graceful shutdown for the Windows service: stop polling loops, close PLC
+  // sockets and the HTTP listener so restarts never leave stale connections.
+  let shuttingDown = false;
+
+  const shutdown = (signal: string) => {
+    if (shuttingDown) {
+      return;
+    }
+
+    shuttingDown = true;
+
+    console.log(`PLC service shutting down (${signal})...`);
+
+    weighingListener.stop();
+    kneaderListener.stop();
+    mixingListener.stop();
+    scannerService.stop();
+    deviceConfigService.stop();
+
+    server.close(() => {
+      console.log('PLC HTTP server closed.');
+    });
+
+    plcService.stop();
+
+    setTimeout(() => process.exit(0), 500).unref();
+  };
+
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
 bootstrap().catch((err) => {

@@ -47,10 +47,12 @@ import { useRequisitionList } from '@/hooks/useRequisition';
 
 import {
   buildDashboardReport,
+  buildHistoryReport,
   buildInwardReport,
   buildInventoryReport,
   buildOutwardReport,
   buildRequisitionReport,
+  type ReportHistoryItem,
 } from '@/lib/reports/builders';
 
 type ModuleKey =
@@ -61,7 +63,8 @@ type ModuleKey =
   | 'requisition'
   | 'qc'
   | 'execution'
-  | 'batch';
+  | 'batch'
+  | 'history';
 
 const MODULE_OPTIONS: Array<{ value: ModuleKey; label: string }> = [
   { value: 'dashboard', label: 'Dashboard' },
@@ -72,6 +75,7 @@ const MODULE_OPTIONS: Array<{ value: ModuleKey; label: string }> = [
   { value: 'qc', label: 'QC Report' },
   { value: 'execution', label: 'Execution' },
   { value: 'batch', label: 'Batch Report' },
+  { value: 'history', label: 'History' },
 ];
 
 const LIST_STATUS_OPTIONS: Record<ModuleKey, Array<{ value: string; label: string }>> = {
@@ -98,6 +102,7 @@ const LIST_STATUS_OPTIONS: Record<ModuleKey, Array<{ value: string; label: strin
   qc: [],
   execution: [],
   batch: [],
+  history: [],
 };
 
 const SORT_OPTIONS = [
@@ -392,6 +397,7 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
   const isQc = module === 'qc';
   const isExecution = module === 'execution';
   const isBatchReport = module === 'batch';
+  const isHistory = module === 'history';
   const usesExecutionPicker = isExecution || isBatchReport;
 
   // Dashboard data
@@ -417,6 +423,16 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
 
   // Requisition data
   const requisitionList = useRequisitionList();
+
+  // Report history data
+  const reportHistory = useQuery<ReportHistoryItem[]>({
+    queryKey: ['reports'],
+    queryFn: async () => {
+      const res = await api.get('/reports');
+      return Array.isArray(res.data) ? res.data : [];
+    },
+    enabled: isHistory,
+  });
 
   // Execution data
   const { data: completedExecutions = [], isLoading: executionsLoading } = useQuery<
@@ -467,6 +483,8 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
         return executionsLoading || executionScanning;
       case 'batch':
         return executionsLoading || executionScanning || batchDetailsLoading;
+      case 'history':
+        return reportHistory.isLoading;
       default:
         return false;
     }
@@ -489,6 +507,7 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
     executionsLoading,
     executionScanning,
     batchDetailsLoading,
+    reportHistory.isLoading,
   ]);
 
   // Fetch batches when an execution is selected from the dropdown
@@ -759,6 +778,9 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
       }
 
       const listFilters = { search, status, sort, dateFrom, dateTo };
+      // Dashboard, inventory, inward, outward and requisition reports are
+      // PDF only; the history report can be exported in either format.
+      const exportFormat: ExportFormat = isHistory ? format : 'pdf';
 
       let report;
       switch (module) {
@@ -802,6 +824,13 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
             filters: listFilters,
           });
           break;
+        case 'history':
+          report = buildHistoryReport({
+            reports: reportHistory.data ?? [],
+            dateFrom,
+            dateTo,
+          });
+          break;
         default:
           report = null;
       }
@@ -817,26 +846,30 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
         return;
       }
 
-      await exportReport(report, format);
+      await exportReport(report, exportFormat);
 
-      try {
-        await api.post('/reports', {
-          title: report.title,
-          reportType:
-            MODULE_OPTIONS.find((option) => option.value === module)?.label ??
-            module,
-          generatedBy: user?.name || user?.username || 'Unknown',
-          format,
-          fileName: report.fileName,
-          payload: report,
-        });
-        queryClient.invalidateQueries({ queryKey: ['reports'] });
-      } catch {
-        // Persisting the history entry is best-effort; the download already succeeded.
+      // A history export is itself built from the history, so it is not saved
+      // back as a new report entry.
+      if (!isHistory) {
+        try {
+          await api.post('/reports', {
+            title: report.title,
+            reportType:
+              MODULE_OPTIONS.find((option) => option.value === module)?.label ??
+              module,
+            generatedBy: user?.name || user?.username || 'Unknown',
+            format: exportFormat,
+            fileName: report.fileName,
+            payload: report,
+          });
+          queryClient.invalidateQueries({ queryKey: ['reports'] });
+        } catch {
+          // Persisting the history entry is best-effort; the download already succeeded.
+        }
       }
 
       toast({
-        title: `${format === 'pdf' ? 'PDF' : 'Excel'} export ready`,
+        title: `${exportFormat === 'pdf' ? 'PDF' : 'Excel'} export ready`,
         description: 'Your download should start automatically.',
       });
       onOpenChange(false);
@@ -1157,7 +1190,36 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
             </>
           )}
 
-          {!isQc && !isExecution && !isBatchReport && (
+          {isHistory && (
+            <>
+              <p className="text-xs text-gray-500">
+                Export the generated report history for the selected date range
+                as PDF or Excel.
+              </p>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-sm font-medium text-gray-700">From</label>
+                  <Input
+                    type="date"
+                    value={dateFrom}
+                    onChange={(e) => setDateFrom(e.target.value)}
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-sm font-medium text-gray-700">To</label>
+                  <Input
+                    type="date"
+                    value={dateTo}
+                    onChange={(e) => setDateTo(e.target.value)}
+                  />
+                </div>
+              </div>
+            </>
+          )}
+
+          {isHistory && (
             <div className="flex flex-col gap-1.5">
               <label className="text-sm font-medium text-gray-700">Format</label>
               <div className="grid grid-cols-2 gap-3">
@@ -1187,6 +1249,12 @@ export function GenerateReportDialog({ open, onOpenChange }: GenerateReportDialo
               </button>
               </div>
             </div>
+          )}
+
+          {!isQc && !isExecution && !isBatchReport && !isHistory && (
+            <p className="text-xs text-gray-500">
+              This report is downloaded as PDF only.
+            </p>
           )}
         </div>
 

@@ -1,0 +1,30 @@
+<service>
+  <id>RubberMES-Postgres</id>
+  <name>Rubber MES PostgreSQL</name>
+  <description>PostgreSQL database used by the Rubber MES application.</description>
+
+  <executable>__PG_BIN__\postgres.exe</executable>
+  <arguments>-D "__PG_DATA__" -p __DB_PORT__ -c listen_addresses=__DB_HOST__</arguments>
+  <workingdirectory>__PG_DATA__</workingdirectory>
+
+  <stopexecutable>__PG_BIN__\pg_ctl.exe</stopexecutable>
+  <stoparguments>stop -D "__PG_DATA__" -m fast -w</stoparguments>
+  <stoptimeout>60 sec</stoptimeout>
+
+  <startmode>Automatic</startmode>
+
+  <serviceaccount>
+    <username>NT AUTHORITY\NetworkService</username>
+  </serviceaccount>
+
+  <logpath>__LOG_DIR__</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>10</keepFiles>
+  </log>
+
+  <onfailure action="restart" delay="10 sec"/>
+  <resetfailure>1 hour</resetfailure>
+
+  <priority>Normal</priority>
+</service>

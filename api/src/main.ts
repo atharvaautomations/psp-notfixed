@@ -1,7 +1,10 @@
 import 'reflect-metadata';
 import { config } from 'dotenv';
 
-config();
+// Configuration lives outside the application folder on a Windows install.
+// APP_ENV_FILE points at that file so the service does not depend on its
+// working directory.
+config({ path: process.env.APP_ENV_FILE || '.env' });
 
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -22,6 +25,9 @@ async function bootstrap() {
     })
   );
 
+  // Close Prisma and HTTP connections when the Windows service stops.
+  app.enableShutdownHooks();
+
   const port = process.env.PORT ? Number(process.env.PORT) : 3000;
 
   const host = process.env.HOST ?? '0.0.0.0';
@@ -31,4 +37,7 @@ async function bootstrap() {
   console.log(`API running on ${host}:${port}`);
 }
 
-bootstrap();
+bootstrap().catch((error) => {
+  console.error('API failed to start:', error);
+  process.exit(1);
+});

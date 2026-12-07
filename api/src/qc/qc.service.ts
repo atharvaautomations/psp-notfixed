@@ -9,7 +9,12 @@ import { SaveQcLabelInfoDto } from './dto/save-qc-label.dto';
 import { CreateRetestAuditDto } from './dto/create-retest-audit.dto';
 import { SaveQcSpecificationDraftDto } from './dto/save-specification-draft.dto';
 import { SaveQcReleaseInfoDto } from './dto/save-qc-release-info.dto';
-import { QcStatus, QcParameterResult } from '@prisma/client';
+import {
+  BatchExecutionStatus,
+  ExecutionStatus,
+  QcStatus,
+  QcParameterResult,
+} from '@prisma/client';
 
 @Injectable()
 export class QcService {
@@ -629,6 +634,87 @@ export class QcService {
 
   async findRetestLimit() {
     return { limit: await this.getRetestLimitValue() };
+  }
+
+  /**
+   * Completed executions whose completed batches still need a QC
+   * specification. A batch is reported as QC CREATED once its specification
+   * draft has been saved, and as QC COMPLETED when an inspection has already
+   * been submitted (retest needed instead of a fresh specification); an
+   * execution disappears from this list once every one of its completed
+   * batches has a QC specification.
+   */
+  async findExecutionsPendingQc() {
+    const executions = await this.prisma.execution.findMany({
+      where: {
+        status: ExecutionStatus.COMPLETED,
+        batches: {
+          some: {
+            status: BatchExecutionStatus.COMPLETED,
+            finalBatch: { isNot: null },
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        recipe: { select: { recipeCode: true, name: true } },
+        batches: {
+          where: {
+            status: BatchExecutionStatus.COMPLETED,
+            finalBatch: { isNot: null },
+          },
+          orderBy: { batchNumber: 'asc' },
+          include: {
+            finalBatch: {
+              include: {
+                qcInspections: {
+                  orderBy: { updatedAt: 'desc' },
+                  select: {
+                    id: true,
+                    isDraft: true,
+                    createdAt: true,
+                    updatedAt: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    return executions
+      .map((execution) => ({
+        id: execution.id,
+        executionCode: execution.executionCode,
+        productionBatchNumber: execution.productionBatchNumber,
+        totalBatches: execution.totalBatches,
+        createdAt: execution.createdAt,
+        recipeCode: execution.recipe?.recipeCode ?? null,
+        recipeName: execution.recipe?.name ?? null,
+        batches: execution.batches
+          .filter((batch) => batch.finalBatch)
+          .map((batch) => {
+            const inspections = batch.finalBatch!.qcInspections;
+            const completed = inspections.find((i) => !i.isDraft) ?? null;
+            const draft = inspections.find((i) => i.isDraft) ?? null;
+            const record = completed ?? draft;
+            return {
+              id: batch.id,
+              batchNumber: batch.batchNumber,
+              qrId: batch.finalBatch!.qrId,
+              qcStatus: completed
+                ? ('COMPLETED' as const)
+                : draft
+                ? ('CREATED' as const)
+                : ('PENDING' as const),
+              qcCreatedAt: record ? record.updatedAt ?? record.createdAt : null,
+            };
+          }),
+      }))
+      .filter((execution) =>
+        execution.batches.some((batch) => batch.qcStatus === 'PENDING')
+      );
   }
 
   async scanQrForBatchDisposition(qrId: string) {

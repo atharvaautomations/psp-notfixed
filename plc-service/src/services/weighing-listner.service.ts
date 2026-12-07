@@ -9,6 +9,9 @@ export class WeighingListenerService {
   private timer?: NodeJS.Timeout;
   private lastM3State = false;
 
+  /** Prevents a slow weighing cycle from overlapping the next poll. */
+  private processing = false;
+
   constructor(
     private readonly plcService: PlcService,
     private readonly weighingPlcService: WeighingPlcService
@@ -17,6 +20,12 @@ export class WeighingListenerService {
   start() {
     console.log('Weighing Listener Service started.');
     this.timer = setInterval(async () => {
+      if (this.processing) {
+        return;
+      }
+
+      this.processing = true;
+
       try {
         const current = (
           await this.plcService.readCoils(
@@ -63,6 +72,8 @@ export class WeighingListenerService {
         this.lastM3State = current;
       } catch (err) {
         console.error(err);
+      } finally {
+        this.processing = false;
       }
     }, 200);
   }

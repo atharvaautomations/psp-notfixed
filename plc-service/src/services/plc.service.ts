@@ -55,6 +55,26 @@ export class PlcService {
     void this.connectWithRetry(PlcType.MIXING, this.configs[PlcType.MIXING]);
   }
 
+  /** Close both Modbus sockets; used when the Windows service stops. */
+  stop(): void {
+    for (const type of [PlcType.PRODUCTION, PlcType.MIXING]) {
+      const timer = this.reconnectTimers[type];
+
+      if (timer) {
+        clearTimeout(timer);
+        delete this.reconnectTimers[type];
+      }
+
+      this.connected[type] = false;
+
+      const client = this.getClient(type);
+
+      if (client.isOpen) {
+        client.close(() => undefined);
+      }
+    }
+  }
+
   getConfig(type: PlcType): PlcConfig {
     return this.configs[type];
   }

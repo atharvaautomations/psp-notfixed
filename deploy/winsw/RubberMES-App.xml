@@ -1,0 +1,35 @@
+<service>
+  <id>RubberMES-App</id>
+  <name>Rubber MES Application (Web + API)</name>
+  <description>Rubber MES frontend (Next.js) and backend API (NestJS).</description>
+
+  <executable>__NODE_EXE__</executable>
+  <arguments>"__APP_DIR__\service-host.js"</arguments>
+  <workingdirectory>__APP_DIR__</workingdirectory>
+
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+
+  <serviceaccount>
+    <username>LocalSystem</username>
+  </serviceaccount>
+
+  <env name="APP_ENV_FILE" value="__CONFIG_FILE__"/>
+  <env name="NODE_ENV" value="production"/>
+  <env name="DATA_DIR" value="__DATA_DIR__"/>
+
+  <depend>RubberMES-Postgres</depend>
+  <depend>LanmanServer</depend>
+
+  <logpath>__LOG_DIR__</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>10</keepFiles>
+  </log>
+
+  <onfailure action="restart" delay="10 sec"/>
+  <resetfailure>1 hour</resetfailure>
+  <stoptimeout>30 sec</stoptimeout>
+
+  <priority>Normal</priority>
+</service>

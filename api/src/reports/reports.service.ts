@@ -1083,6 +1083,46 @@ export class ReportsService {
       })),
     });
 
+    // Master/Final batch parameters captured on the Generate Report form. They
+    // describe the batch itself, so they are printed right after that batch's
+    // process execution and before its QC inspection.
+    const parameterRows = (batchParameters ?? []).filter(
+      (row) =>
+        row &&
+        typeof row.parameter === 'string' &&
+        row.parameter.trim() !== ''
+    );
+
+    const pushParameterTable = (
+      batchNumberValue: number,
+      table: 'MASTER' | 'FINAL',
+      label: string
+    ) => {
+      const rows = parameterRows
+        .filter((row) => String(row.table ?? '').toUpperCase() === table)
+        .map((row) => ({
+          parameter: (row.parameter ?? '').trim(),
+          setValue: row.setValue && row.setValue.trim() ? row.setValue : '-',
+          actualValue:
+            row.actualValue && row.actualValue.trim() ? row.actualValue : '-',
+          status:
+            row.status && row.status.trim() ? row.status.toUpperCase() : '-',
+        }));
+
+      if (rows.length === 0) return;
+
+      tables.push({
+        title: `${tables.length + 1}. Batch ${batchNumberValue} - ${label}`,
+        columns: [
+          { header: 'Parameter', key: 'parameter', width: 1.6 },
+          { header: 'Set Value', key: 'setValue', width: 1.2 },
+          { header: 'Actual Value', key: 'actualValue', width: 1.2 },
+          { header: 'Status', key: 'status', width: 0.8 },
+        ],
+        rows,
+      });
+    };
+
     // Per-batch details
     for (const batch of batches) {
       // Ingredients & Weighing
@@ -1245,6 +1285,17 @@ export class ReportsService {
         rows: processRows,
       });
 
+      // Batch parameter tables (batch scope only) sit between the process
+      // execution and the QC inspection sections.
+      if (scope === 'batch') {
+        pushParameterTable(
+          batch.batchNumber,
+          'MASTER',
+          'Master Batch Parameters'
+        );
+        pushParameterTable(batch.batchNumber, 'FINAL', 'Final Batch Parameters');
+      }
+
       // QC Inspection (only if finalBatch exists)
       if (final) {
         const inspections = final.qcInspections ?? [];
@@ -1357,52 +1408,6 @@ export class ReportsService {
           });
         }
       }
-    }
-
-    // Batch report: GR numbers behind the batch plus the parameter tables the
-    // user filled in on the Generate Report form.
-    if (scope === 'batch' && batches.length > 0) {
-      const batch = batches[0];
-
-      const parameterRows = (batchParameters ?? []).filter(
-        (row) =>
-          row &&
-          typeof row.parameter === 'string' &&
-          row.parameter.trim() !== ''
-      );
-
-      const pushParameterTable = (table: 'MASTER' | 'FINAL', label: string) => {
-        const rows = parameterRows
-          .filter(
-            (row) => String(row.table ?? '').toUpperCase() === table
-          )
-          .map((row) => ({
-            parameter: (row.parameter ?? '').trim(),
-            setValue: row.setValue && row.setValue.trim() ? row.setValue : '-',
-            actualValue:
-              row.actualValue && row.actualValue.trim() ? row.actualValue : '-',
-            status:
-              row.status && row.status.trim()
-                ? row.status.toUpperCase()
-                : '-',
-          }));
-
-        if (rows.length === 0) return;
-
-        tables.push({
-          title: `${tables.length + 1}. Batch ${batch.batchNumber} - ${label}`,
-          columns: [
-            { header: 'Parameter', key: 'parameter', width: 1.6 },
-            { header: 'Set Value', key: 'setValue', width: 1.2 },
-            { header: 'Actual Value', key: 'actualValue', width: 1.2 },
-            { header: 'Status', key: 'status', width: 0.8 },
-          ],
-          rows,
-        });
-      };
-
-      pushParameterTable('MASTER', 'Master Batch Parameters');
-      pushParameterTable('FINAL', 'Final Batch Parameters');
     }
 
     // Keep every section numbered in the order it appears, so the batch report

@@ -25,6 +25,16 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+/**
+ * Production builds talk to the backend on the same origin through the Next
+ * proxy; development keeps using the explicit development API URL.
+ */
+const loginUrlBase =
+  process.env.NEXT_PUBLIC_API_URL ||
+  (process.env.NODE_ENV === 'production'
+    ? '/api'
+    : 'http://localhost:3000');
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
 
@@ -39,7 +49,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const devLogin = async () => {
         try {
           const response = await fetch(
-            `${process.env.NEXT_PUBLIC_API_URL}/auth/login`,
+            `${loginUrlBase}/auth/login`,
             {
               method: 'POST',
               headers: {
@@ -87,7 +97,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   async function login(username: string, password: string) {
     const response = await fetch(
-      `${process.env.NEXT_PUBLIC_API_URL}/auth/login`,
+      `${loginUrlBase}/auth/login`,
       {
         method: 'POST',
 

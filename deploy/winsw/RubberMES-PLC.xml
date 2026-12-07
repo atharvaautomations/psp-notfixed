@@ -1,0 +1,33 @@
+<service>
+  <id>RubberMES-PLC</id>
+  <name>Rubber MES PLC Service</name>
+  <description>Talks to the weighing, kneader and mixing PLCs.</description>
+
+  <executable>__NODE_EXE__</executable>
+  <arguments>"__APP_DIR__\plc-service\dist\main.js"</arguments>
+  <workingdirectory>__APP_DIR__</workingdirectory>
+
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+
+  <serviceaccount>
+    <username>LocalSystem</username>
+  </serviceaccount>
+
+  <env name="APP_ENV_FILE" value="__CONFIG_FILE__"/>
+  <env name="NODE_ENV" value="production"/>
+  <env name="PORT" value="__PLC_PORT__"/>
+  <env name="HOST" value="__PLC_HOST__"/>
+
+  <logpath>__LOG_DIR__</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>10</keepFiles>
+  </log>
+
+  <onfailure action="restart" delay="10 sec"/>
+  <resetfailure>1 hour</resetfailure>
+  <stoptimeout>15 sec</stoptimeout>
+
+  <priority>Normal</priority>
+</service>
